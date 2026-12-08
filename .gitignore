@@ -1,0 +1,15 @@
+# 本地配置与凭据
+.env
+.env.*
+!.env.example
+
+# 依赖、构建产物与测试输出
+node_modules/
+.pnpm-store/
+dist/
+coverage/
+*.log
+
+# 运行时上传文件
+/server/uploads/*
+!/server/uploads/.gitkeep
