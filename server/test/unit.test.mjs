@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { escapeHtml } from "../src/utils/html.ts";
+import { csvText } from "../src/utils/csv.ts";
 import { calculateTotals, memberTierFor } from "../src/utils/money.ts";
 
 test("整数金额按优惠券、会员折扣的顺序计算", () => {
@@ -19,4 +20,11 @@ test("会员金额达到门槛即升级", () => {
 
 test("邮件动态文本正确转义", () => {
   assert.equal(escapeHtml('陈 & 林 <收货> "A" \'B\''), "陈 &amp; 林 &lt;收货&gt; &quot;A&quot; &#39;B&#39;");
+});
+
+test("CSV 有 UTF-8 BOM，并把文本按字面值导出", () => {
+  const csv = csvText(["名称", "金额"], [[' =报表,"归档"', -10], ["正常文本", 0], ["\t备注", null]]);
+  assert.equal(csv.charCodeAt(0), 0xfeff);
+  assert.match(csv, /"' =报表,""归档""","-10"/);
+  assert.match(csv, /"'\t备注",""/);
 });

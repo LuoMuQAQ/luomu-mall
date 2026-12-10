@@ -1,0 +1,15 @@
+:root {
+  --lm-font: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --lm-page: #f4f6f5;
+  --lm-surface: #fff;
+  --lm-ink: #1a2720;
+  --lm-muted: #54635b;
+  --lm-line: #dce5df;
+  --lm-soft: #f0f5f2;
+  --lm-accent: #266449;
+  --lm-accent-strong: #1c4e38;
+  --lm-rail: #1c2923;
+  --lm-rail-text: #dce7e0;
+  --lm-radius: 12px;
+  --lm-danger: #9f3030;
+}

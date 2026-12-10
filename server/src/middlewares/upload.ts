@@ -15,7 +15,7 @@ const readImage = multer({
   limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 0, parts: 2 },
 }).single("image");
 
-export const receiveReviewImage: RequestHandler = (request, response, next) => {
+export const receiveImage: RequestHandler = (request, response, next) => {
   readImage(request, response, (error: unknown) => {
     if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE") {
       return next(new AppError(413, "IMAGE_TOO_LARGE", "图片大小不能超过 5 MB。"));
@@ -51,6 +51,17 @@ export async function saveReviewImage(file: Express.Multer.File | undefined, use
     throw error;
   }
   return publicPrefix + name;
+}
+
+export const productImagePath = /^\/(?:uploads\/products\/[a-f0-9-]{36}\.(?:jpg|png|webp)|images\/products\/spu-(?:0[1-9]|1[0-6])\.svg)$/;
+const productDirectory = new URL("../../uploads/products/", import.meta.url);
+
+export async function saveProductImage(file: Express.Multer.File | undefined) {
+  if (!file) throw new AppError(400, "IMAGE_REQUIRED", "请选择要上传的图片。");
+  const name = `${randomUUID()}.${imageExtension(file)}`;
+  await mkdir(productDirectory, { recursive: true });
+  await writeFile(new URL(name, productDirectory), file.buffer, { flag: "wx" });
+  return "/uploads/products/" + name;
 }
 
 export async function verifyReviewImages(urls: string[], userId: number) {

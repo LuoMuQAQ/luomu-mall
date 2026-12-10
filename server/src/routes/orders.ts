@@ -8,7 +8,7 @@ import { orderStatuses } from "../services/order-events.ts";
 import { cancelOrder, confirmDelivery, getOrder, getOrderMessage, listOrders, payOrder } from "../services/order.service.ts";
 import { writeReview } from "./reviews.ts";
 
-export const orderQuery = pageQuery.extend({
+export const orderFilter = pageQuery.extend({
   status: z.enum(orderStatuses).optional(),
   keyword: z.string().trim().min(1).max(160).optional(),
 });
@@ -34,7 +34,7 @@ ordersRouter.post("/", async (request, response) => {
   response.status(201).json(await createOrder(requireUser(request).id, parse(checkoutBody, request.body), requestActor(request)));
 });
 ordersRouter.get("/", async (request, response) => {
-  response.json(await listOrders(parse(orderQuery, request.query), requireUser(request).id));
+  response.json(await listOrders(parse(orderFilter, request.query), requireUser(request).id));
 });
 ordersRouter.get("/:orderNo", async (request, response) => {
   response.json(await getOrder(parse(orderNumber, request.params.orderNo), requireUser(request).id));

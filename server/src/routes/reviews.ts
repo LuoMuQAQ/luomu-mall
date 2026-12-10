@@ -4,7 +4,7 @@ import { z } from "zod";
 import { requireAuth, requireUser } from "../middlewares/auth.ts";
 import { idParam, orderNumber, pageQuery, parse } from "../middlewares/http.ts";
 import { limitAttempts } from "../middlewares/rateLimit.ts";
-import { receiveReviewImage, reviewImagePath, saveReviewImage, verifyReviewImages } from "../middlewares/upload.ts";
+import { receiveImage, reviewImagePath, saveReviewImage, verifyReviewImages } from "../middlewares/upload.ts";
 import { listReviews, submitReview } from "../services/review.service.ts";
 
 const reviewBody = z.object({
@@ -26,7 +26,7 @@ export const writeReview: RequestHandler = async (request, response) => {
 
 export const reviewsRouter = Router();
 reviewsRouter.use(requireAuth);
-reviewsRouter.post("/upload", limitAttempts(20, 60_000), receiveReviewImage, async (request, response) => {
+reviewsRouter.post("/upload", limitAttempts(20, 60_000), receiveImage, async (request, response) => {
   response.status(201).json({ url: await saveReviewImage(request.file, requireUser(request).id) });
 });
 reviewsRouter.post("/orders/:orderNo/items/:itemId/review", writeReview);

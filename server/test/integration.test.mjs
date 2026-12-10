@@ -19,8 +19,10 @@ const address = {
 };
 const buyers = [];
 const uploaded = [];
+const productImages = [];
 const couponCode = "FIX-" + key;
 let server, base, staff, categoryId, productId, lowProductId, regularSku, scarceSku;
+let nestedCategory;
 
 async function request(path, { method = "GET", body, cookie, headers, expect = 200 } = {}) {
   const response = await fetch(base + path, {
@@ -127,8 +129,9 @@ after(async () => {
     await write(pool, "DELETE FROM lm_users WHERE email LIKE ?", [emailPattern]);
     await write(pool, "DELETE FROM lm_coupons WHERE code = ?", [couponCode]);
     if (categoryId) {
-      await write(pool, "DELETE FROM lm_product_skus WHERE product_id IN (SELECT id FROM lm_products WHERE category_id = ?)", [categoryId]);
-      await write(pool, "DELETE FROM lm_products WHERE category_id = ?", [categoryId]);
+      await write(pool, "DELETE FROM lm_product_skus WHERE product_id IN (SELECT id FROM lm_products WHERE category_id IN (?, ?))", [categoryId, nestedCategory ?? categoryId]);
+      await write(pool, "DELETE FROM lm_products WHERE category_id IN (?, ?)", [categoryId, nestedCategory ?? categoryId]);
+      if (nestedCategory) await write(pool, "DELETE FROM lm_categories WHERE id = ?", [nestedCategory]);
       await write(pool, "DELETE FROM lm_categories WHERE id = ?", [categoryId]);
     }
   } finally {
@@ -137,6 +140,7 @@ after(async () => {
         await rm(new URL("../uploads/reviews/" + name, import.meta.url), { force: true });
         await rm(new URL("../uploads/reviews/.owners/" + name, import.meta.url), { force: true });
       }
+      for (const name of productImages) await rm(new URL("../uploads/products/" + name, import.meta.url), { force: true });
     } finally {
       await pool.end();
     }
@@ -306,6 +310,91 @@ test("到期订单与付款并发时只回退一次库存和券", async () => {
   assert.equal(await usedCoupons(), 0);
   const [logs] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_purchase_logs WHERE order_id = ? AND action_type = 'ORDER_EXPIRED'", [order.id]);
   assert.equal(logs.total, 1);
+});
+
+test("管理端商品建档、图片和多规格编辑保留订单快照", async () => {
+  const { data: child } = await request("/admin/categories", { method: "POST", cookie: staff.cookie, expect: 201,
+    body: { name: "测试子分类", slug: "nested-" + key, parentId: categoryId, sortOrder: 0, isActive: true } });
+  nestedCategory = child.id;
+  await request(`/admin/categories/${categoryId}`, { method: "PUT", cookie: staff.cookie, expect: 409,
+    body: { name: "无效层级", slug: "fixture-" + key, parentId: nestedCategory, sortOrder: 0, isActive: true } });
+
+  const image = new FormData();
+  image.append("image", new Blob([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvgoAAAAASUVORK5CYII=", "base64")],
+    { type: "image/png" }), "product.png");
+  const upload = await fetch(base + "/admin/upload", { method: "POST", headers: { Cookie: staff.cookie }, body: image });
+  const uploadedProduct = await upload.json();
+  assert.equal(upload.status, 201, JSON.stringify(uploadedProduct));
+  productImages.push(uploadedProduct.url.split("/").at(-1));
+  assert.equal((await fetch(new URL(uploadedProduct.url, base))).headers.get("content-type"), "image/png");
+
+  const sku = { skuCode: "NEW-1-" + key, specSummary: "灰", specs: { 颜色: "灰" }, priceCents: 12300,
+    originalPriceCents: null, costCents: 9000, stock: 4, lowStockThreshold: 2, isActive: true };
+  const input = { spuCode: "NEW-" + key, categoryId: nestedCategory, title: "管理端测试商品", subtitle: null,
+    brand: "落木", description: "测试描述", status: "ON_SALE", coverUrl: uploadedProduct.url, gallery: [uploadedProduct.url],
+    skus: [sku, { ...sku, skuCode: "NEW-2-" + key, specSummary: "白", specs: { 颜色: "白" } }] };
+  const { data: added } = await request("/admin/products", { method: "POST", cookie: staff.cookie, body: input, expect: 201 });
+  const { data: listed } = await request(`/catalog/products/${added.id}`, { cookie: buyers[0].cookie });
+  assert.equal(listed.coverUrl, uploadedProduct.url);
+  assert.deepEqual(listed.gallery, [uploadedProduct.url]);
+  assert.equal(listed.skus.length, 2);
+  const buyer = buyers[0];
+  const cart = await addCart(buyer, added.skus[0].id, 1);
+  const { data: order } = await checkout(buyer, cart.id);
+  await request(`/admin/products/${added.id}/skus/${added.skus[0].id}/stock`, { method: "PATCH", cookie: staff.cookie,
+    body: { expectedStock: 4, stock: 9 }, expect: 409 });
+  await request(`/admin/products/${added.id}`, { method: "PUT", cookie: staff.cookie, body: {
+    ...input, title: "更新后名称", skus: added.skus.map((row) => ({ ...row, isActive: Boolean(row.isActive), expectedStock: 4, priceCents: 13000 })),
+  } });
+  assert.equal(await stock(added.skus[0].id), 3);
+  await request(`/admin/products/${added.id}/status`, { method: "PATCH", cookie: staff.cookie, body: { status: "OFF_SHELF" }, expect: 204 });
+  await request(`/catalog/products/${added.id}`, { cookie: buyer.cookie, expect: 404 });
+  await request(`/admin/products/${added.id}`, { method: "DELETE", cookie: staff.cookie, expect: 204 });
+  const { data: detail } = await request(`/orders/${order.orderNo}`, { cookie: buyer.cookie });
+  assert.deepEqual([detail.items[0].title, detail.items[0].unitPriceCents], ["管理端测试商品", 12300]);
+});
+
+test("按日报表、品类与订单实付对账，CSV 下载保留表头和 BOM", async () => {
+  const shopDay = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format();
+  const filter = `?from=${shopDay}&to=${shopDay}`;
+  const { data: report } = await request("/admin/analytics" + filter, { cookie: staff.cookie });
+  const [paid] = await rows(pool, `SELECT COALESCE(SUM(payable_amount_cents), 0) AS total FROM lm_orders
+    WHERE status IN ('PAID', 'SHIPPED', 'COMPLETED') AND DATE(DATE_ADD(paid_at, INTERVAL 8 HOUR)) = ?`, [shopDay]);
+  assert.ok(Number(paid.total) > 0);
+  assert.equal(report.daily.length, 1);
+  assert.equal(report.overview.gmvCents, Number(paid.total));
+  assert.equal(report.daily[0].gmvCents, Number(paid.total));
+  assert.equal(report.categories.reduce((sum, item) => sum + item.gmvCents, 0), Number(paid.total));
+  assert.ok(report.products.some((item) => item.productId === productId && item.grossProfitCents > 0));
+  for (const [path, header] of [["/admin/analytics/export.csv" + filter, "成交"], ["/admin/orders/export.csv" + filter, "订单编号"],
+    ["/admin/logs/purchase/export.csv" + filter, "金额"]]) {
+    const response = await fetch(base + path, { headers: { Cookie: staff.cookie } });
+    const bytes = Buffer.from(await response.arrayBuffer());
+    assert.equal(response.status, 200);
+    assert.equal(bytes.subarray(0, 3).toString("hex"), "efbbbf");
+    if (header === "成交") assert.ok(bytes.includes(Buffer.from("实付金额")));
+    else assert.ok(bytes.includes(Buffer.from(header)));
+  }
+});
+
+test("顾客时间线可查，禁用后立刻清除会话，关联优惠券保留历史", async () => {
+  const customer = buyers[0];
+  const { data: detail } = await request(`/admin/customers/${customer.id}`, { cookie: staff.cookie });
+  assert.ok(detail.activity.some((entry) => entry.kind === "browse"));
+  assert.ok(detail.activity.some((entry) => entry.kind === "purchase"));
+  await request(`/admin/customers/${staff.id}/status`, { method: "PATCH", body: { status: "DISABLED" }, cookie: staff.cookie, expect: 404 });
+  await request(`/admin/customers/${customer.id}/status`, { method: "PATCH", body: { status: "DISABLED" }, cookie: staff.cookie, expect: 204 });
+  await request("/auth/me", { cookie: customer.cookie, expect: 401 });
+  const [sessionCount] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_user_sessions WHERE user_id = ?", [customer.id]);
+  assert.equal(sessionCount.total, 0);
+  await request("/auth/login", { method: "POST", body: { email: customer.email, password }, expect: 401 });
+  await request(`/admin/customers/${customer.id}/status`, { method: "PATCH", body: { status: "ACTIVE" }, cookie: staff.cookie, expect: 204 });
+  const { data: coupons } = await request("/admin/coupons", { cookie: staff.cookie });
+  const coupon = coupons.find((item) => item.code === couponCode);
+  const { data: removal } = await request(`/admin/coupons/${coupon.id}`, { method: "DELETE", cookie: staff.cookie });
+  assert.equal(removal.disposition, "disabled");
+  const [retained] = await rows(pool, "SELECT is_active AS active FROM lm_coupons WHERE id = ?", [coupon.id]);
+  assert.equal(retained.active, 0);
 });
 
 test("连续失败的登录请求被限流", async () => {

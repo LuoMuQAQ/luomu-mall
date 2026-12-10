@@ -10,11 +10,12 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react()],
+    envDir: workspaceRoot,
     server: {
       host: "127.0.0.1",
       strictPort: true,
       proxy: {
-        "/api": api,
+        "/api": { target: api, changeOrigin: false },
         "/uploads": api,
       },
     },

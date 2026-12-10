@@ -5,12 +5,19 @@ import { sweepExpiredOrders } from "../jobs/expireOrders.job.ts";
 import { requireAdmin } from "../middlewares/auth.ts";
 import { AppError, idParam, orderNumber, pageQuery, pageResult, parse } from "../middlewares/http.ts";
 import { retryEmail } from "../services/email.service.ts";
-import { cancelOrder, getOrder, listOrders, shipOrder } from "../services/order.service.ts";
+import { cancelOrder, getOrder, listOrders, orderCriteria, shipOrder } from "../services/order.service.ts";
+import { listOrderExport } from "../services/report.service.ts";
 import { listReviews, moderateReview } from "../services/review.service.ts";
-import { orderQuery, requestActor } from "./orders.ts";
+import { downloadCsv } from "../utils/csv.ts";
+import { adminCatalogRouter } from "./admin-catalog.ts";
+import { adminCustomersRouter } from "./admin-customers.ts";
+import { adminReportRouter } from "./admin-report.ts";
+import { orderFilter, requestActor } from "./orders.ts";
 
 const shipmentBody = z.object({ carrier: z.string().trim().min(1).max(80), trackingNo: z.string().trim().min(1).max(100) });
 const cancelBody = z.object({ reason: z.string().trim().min(1).max(255).default("后台取消") });
+const orderQuery = orderFilter.extend({ from: z.iso.date().optional(), to: z.iso.date().optional() })
+  .refine(({ from, to }) => !from || !to || from <= to);
 const reviewChanges = z.object({ isVisible: z.boolean().optional(), reply: z.string().trim().min(1).max(2000).nullable().optional() })
   .refine((body) => body.isVisible !== undefined || body.reply !== undefined);
 const emailQuery = pageQuery.extend({ status: z.enum(["SENT", "MOCKED", "FAILED"]).optional() });
@@ -20,9 +27,16 @@ const emailFields = `e.id, o.order_no AS orderNo, e.email_type AS type, e.recipi
 
 export const adminRouter = Router();
 adminRouter.use(requireAdmin);
+adminRouter.use(adminCatalogRouter, adminCustomersRouter, adminReportRouter);
 
 adminRouter.get("/orders", async (request, response) => {
   response.json(await listOrders(parse(orderQuery, request.query)));
+});
+adminRouter.get("/orders/export.csv", async (request, response) => {
+  const { where, args } = orderCriteria(parse(orderQuery, request.query));
+  const orders = await listOrderExport(where, args);
+  downloadCsv(response, "luomu-orders.csv", ["订单编号", "状态", "顾客", "邮箱", "实付（分）", "物流公司", "运单", "下单时间（UTC）", "支付时间（UTC）"],
+    orders.map((row) => [row.orderNo, row.status, row.buyer, row.email, row.payableCents, row.carrier, row.trackingNo, row.createdAt, row.paidAt]));
 });
 adminRouter.post("/orders/expire", async (_request, response) => {
   response.json(await sweepExpiredOrders());

@@ -7,6 +7,7 @@ import { contains } from "./commerce.ts";
 import { deliverAfterCommit, recordOrderEmail } from "./email.service.ts";
 import { recordOrderEvent } from "./order-events.ts";
 import type { Actor, OrderStatus } from "./order-events.ts";
+import { dateBounds } from "./report.service.ts";
 
 const orderFields = `o.id, o.order_no AS orderNo, o.user_id AS userId, o.status,
   o.subtotal_cents AS subtotalCents, o.coupon_discount_cents AS couponDiscountCents,
@@ -35,9 +36,11 @@ function stateConflict() {
   return new AppError(409, "ORDER_STATE_CONFLICT", "订单当前状态不允许此操作。");
 }
 
-export async function listOrders(query: { page: number; pageSize: number; status?: OrderStatus; keyword?: string }, userId?: number) {
+type OrderFilter = { status?: OrderStatus; keyword?: string; from?: string; to?: string };
+
+export function orderCriteria(query: OrderFilter, userId?: number) {
   const filters = ["1 = 1"];
-  const args: SqlValue[] = [];
+  const args: (string | number | Date)[] = [];
   if (userId !== undefined) {
     filters.push("o.user_id = ?");
     args.push(userId);
@@ -51,7 +54,14 @@ export async function listOrders(query: { page: number; pageSize: number; status
       WHERE i.order_id = o.id AND i.product_title LIKE ? ESCAPE '!'))`);
     args.push(contains(query.keyword), contains(query.keyword));
   }
-  const where = filters.join(" AND ");
+  const { lower, upper } = dateBounds(query);
+  if (lower) { filters.push("o.created_at >= ?"); args.push(lower); }
+  if (upper) { filters.push("o.created_at < ?"); args.push(upper); }
+  return { where: filters.join(" AND "), args };
+}
+
+export async function listOrders(query: OrderFilter & { page: number; pageSize: number }, userId?: number) {
+  const { where, args } = orderCriteria(query, userId);
   const [count] = await rows<{ total: number }>(pool, `SELECT COUNT(*) AS total FROM lm_orders o WHERE ${where}`, args);
   const items = await rows(pool, `SELECT ${orderFields},
     (SELECT SUM(i.quantity) FROM lm_order_items i WHERE i.order_id = o.id) AS itemCount,

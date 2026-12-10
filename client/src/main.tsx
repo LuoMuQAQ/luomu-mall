@@ -1,5 +1,8 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { BrowserRouter, Link, Route, Routes } from "react-router";
+
+const AdminApp = lazy(() => import("./pages/admin/AdminApp"));
 
 function App() {
   const [status, setStatus] = useState("正在检查服务连接…");
@@ -28,6 +31,7 @@ function App() {
     <main>
       <h1>落木 · LuoMu</h1>
       <p role="status">{status}</p>
+      <Link to="/admin">进入管理后台</Link>
     </main>
   );
 }
@@ -35,4 +39,11 @@ function App() {
 const root = document.getElementById("root");
 if (!root) throw new Error("缺少应用挂载点。");
 
-createRoot(root).render(<App />);
+createRoot(root).render(
+  <BrowserRouter>
+    <Routes>
+      <Route path="/admin/*" element={<Suspense fallback={<p role="status">正在打开管理后台…</p>}><AdminApp /></Suspense>} />
+      <Route path="*" element={<App />} />
+    </Routes>
+  </BrowserRouter>,
+);
