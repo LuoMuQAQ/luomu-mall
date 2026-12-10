@@ -1,15 +1,56 @@
 :root {
-  --lm-font: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
-  --lm-page: #f4f6f5;
+  --lm-font: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  --lm-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
+  --lm-bg: #fff;
+  --lm-page: #f7f7f8;
   --lm-surface: #fff;
-  --lm-ink: #1a2720;
-  --lm-muted: #54635b;
-  --lm-line: #dce5df;
-  --lm-soft: #f0f5f2;
-  --lm-accent: #266449;
-  --lm-accent-strong: #1c4e38;
-  --lm-rail: #1c2923;
-  --lm-rail-text: #dce7e0;
-  --lm-radius: 12px;
-  --lm-danger: #9f3030;
+  --lm-soft: #f5f5f7;
+  --lm-soft-hover: #ececef;
+  --lm-ink: #18181b;
+  --lm-ink-secondary: #3f3f46;
+  --lm-muted: #66666e;
+  --lm-placeholder: #6d6d76;
+  --lm-line: #e4e4e7;
+  --lm-line-strong: #d4d4d8;
+  --lm-primary: #18181b;
+  --lm-primary-hover: #27272a;
+  --lm-primary-ink: #fff;
+  --lm-promo: #c23a2b;
+  --lm-promo-hover: #a52f22;
+  --lm-promo-soft: #fdf2f0;
+  --lm-promo-line: #f2c7c2;
+  --lm-success: #15803d;
+  --lm-success-soft: #ecfdf3;
+  --lm-success-line: #bbf7d0;
+  --lm-warning: #b45309;
+  --lm-warning-soft: #fffbeb;
+  --lm-warning-line: #fde68a;
+  --lm-danger: #b91c1c;
+  --lm-danger-soft: #fef2f2;
+  --lm-danger-line: #fecaca;
+  --lm-neutral-soft: #f4f4f5;
+  --lm-radius-sm: 6px;
+  --lm-radius: 10px;
+  --lm-radius-lg: 14px;
+  --lm-radius-pill: 999px;
+  --lm-shadow-sm: 0 1px 2px rgb(24 24 27 / 5%);
+  --lm-shadow-md: 0 8px 24px rgb(24 24 27 / 8%);
+  --lm-shadow-drawer: -12px 0 36px rgb(24 24 27 / 12%);
+  color-scheme: light;
+  font-family: var(--lm-font);
+  font-variant-numeric: tabular-nums;
+  color: var(--lm-ink);
+  background: var(--lm-bg);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; }
+button, input, select, textarea { font: inherit; color: inherit; }
+input, textarea { caret-color: var(--lm-ink); }
+::placeholder { color: var(--lm-placeholder); opacity: 1; }
+::selection { color: var(--lm-ink); background: var(--lm-promo-line); }
+:focus-visible { outline: 2px solid var(--lm-ink); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { api, query, useAction, useResource } from "./api";
-import type { Page } from "./api";
+import { api, query, useAction, useResource } from "../../lib/api";
+import type { Page } from "../../lib/api";
 import { activityLabels, Badge, browseActions, DataTable, date, Drawer, ExportLink, Feedback,
   FilterForm, heading, money, number, Options, Paging, Progress, purchaseActions, tiers } from "./ui";
 

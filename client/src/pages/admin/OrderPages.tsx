@@ -1,10 +1,11 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { useSearchParams } from "react-router";
-import { api, query, useAction, useResource } from "./api";
-import type { Page } from "./api";
+import { api, query, useAction, useResource } from "../../lib/api";
+import type { Page } from "../../lib/api";
+import { orderStatus as orderStatuses } from "../../lib/format";
 import { Badge, DataTable, date, Drawer, ExportLink, Feedback, FilterForm, heading, mailStatuses,
-  money, number, Options, orderStatuses, Paging, Progress, Thumbnail } from "./ui";
+  money, number, Options, Paging, Progress, Thumbnail } from "./ui";
 
 type Order = { id: number; orderNo: string; status: keyof typeof orderStatuses; createdAt: string; paidAt: string | null;
   payableAmountCents: number; firstProductTitle: string | null; itemCount: number | string | null };

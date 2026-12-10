@@ -1,24 +1,24 @@
 import { useEffect, useRef } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ArrowDownToLine, ChevronLeft, ChevronRight, X } from "lucide-react";
-import type { Page } from "./api";
+import type { Page } from "../../lib/api";
+import { memberTier, money as formatMoney, number as formatNumber, orderStatus } from "../../lib/format";
 
-export const number = (value: number | string | null | undefined) => value == null ? "—" : new Intl.NumberFormat("zh-CN").format(Number(value));
-export const money = (value: number | string | null | undefined) => value == null ? "—" :
-  new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", minimumFractionDigits: 2 }).format(Number(value) / 100);
-export const date = (value: string | null | undefined) => value ? new Intl.DateTimeFormat("zh-CN", {
+export const number = (value: number | string | null | undefined) => value == null ? "—" : formatNumber(Number(value));
+export const money = (value: number | string | null | undefined) => value == null ? "—" : formatMoney(Number(value));
+const shortDate = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short", hour12: false,
-}).format(new Date(value)) : "—";
+});
+export const date = (value: string | null | undefined) => value ? shortDate.format(new Date(value)) : "—";
 
 export const productStatuses = { ON_SALE: "已上架", DRAFT: "草稿", OFF_SHELF: "已下架" };
-export const orderStatuses = { PENDING_PAYMENT: "待付款", PAID: "待发货", SHIPPED: "已发货", COMPLETED: "已完成", CANCELLED: "已取消" };
 export const mailStatuses = { SENT: "已送达", MOCKED: "已预览", FAILED: "投递失败" };
-export const tiers = { BRONZE: "青铜会员", SILVER: "白银会员", GOLD: "黄金会员" };
+export const tiers = { BRONZE: `${memberTier.BRONZE}会员`, SILVER: `${memberTier.SILVER}会员`, GOLD: `${memberTier.GOLD}会员` };
 export const browseActions = { LIST_VIEW: "浏览列表", SEARCH: "搜索商品", PRODUCT_DETAIL: "浏览详情" };
 export const purchaseActions = { CART_ADD: "加入购物车", ORDER_CREATED: "提交订单", ORDER_PAID: "订单付款",
   ORDER_SHIPPED: "订单发货", ORDER_COMPLETED: "确认收货", ORDER_CANCELLED: "取消订单", ORDER_EXPIRED: "超时关单" };
 export const activityLabels: Record<string, string> = { ...browseActions, ...purchaseActions };
-const labels: Record<string, string> = { ...productStatuses, ...orderStatuses, ...mailStatuses, ...tiers,
+const labels: Record<string, string> = { ...productStatuses, ...orderStatus, ...mailStatuses, ...tiers,
   ACTIVE: "正常", DISABLED: "已禁用", VISIBLE: "公开", HIDDEN: "已隐藏" };
 
 export function Badge({ value }: { value: string }) {

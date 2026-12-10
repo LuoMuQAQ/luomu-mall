@@ -2,8 +2,8 @@ import { useState } from "react";
 import type { ChangeEvent, DragEvent, FormEvent } from "react";
 import { ImagePlus, Plus, Upload, X } from "lucide-react";
 import { useSearchParams } from "react-router";
-import { api, query, useAction, useResource } from "./api";
-import type { Page } from "./api";
+import { api, query, useAction, useResource } from "../../lib/api";
+import type { Page } from "../../lib/api";
 import { Badge, DataTable, Drawer, Feedback, FilterForm, heading, money, number, Options, Paging, productStatuses, Progress, Thumbnail } from "./ui";
 
 interface Category { id: number; parentId: number | null; name: string; slug: string; sortOrder: number; isActive: boolean | number; productCount: number }

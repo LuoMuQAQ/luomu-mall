@@ -1,0 +1,91 @@
+import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { ChevronLeft, ChevronRight, ImageOff, Minus, Plus, Star, X } from "lucide-react";
+import { money, number } from "../../lib/format";
+import type { Coupon } from "./types";
+
+export function Feedback({ error, notice }: { error?: string; notice?: string }) {
+  return <>{error && <p className="store-feedback error" role="alert">{error}</p>}
+    {notice && <p className="store-feedback notice" role="status">{notice}</p>}</>;
+}
+
+export function ResourceState({ loading, error, retry }: { loading?: boolean; error?: string; retry?: () => void }) {
+  if (loading) return <p className="store-loading" role="status">正在加载…</p>;
+  return error ? <div className="store-resource-error"><Feedback error={error} />
+    {retry && <button type="button" className="store-button" onClick={retry}>重试</button>}</div> : null;
+}
+
+export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+  return <div className="store-empty"><h2>{title}</h2>{children}</div>;
+}
+
+export function Pagination({ page, totalPages, onChange }: { page: number; totalPages: number; onChange: (page: number) => void }) {
+  if (totalPages < 2 && page <= 1) return null;
+  return <nav className="store-pagination" aria-label="分页">
+    <button type="button" className="store-icon" aria-label="上一页" disabled={page <= 1} onClick={() => onChange(Math.min(page - 1, Math.max(1, totalPages)))}><ChevronLeft size={18} /></button>
+    <span>第 {number(page)} 页 / 共 {number(totalPages)} 页</span>
+    <button type="button" className="store-icon" aria-label="下一页" disabled={page >= totalPages} onClick={() => onChange(page + 1)}><ChevronRight size={18} /></button>
+  </nav>;
+}
+
+export function ProductImage({ src, alt = "", eager = false, className = "" }: { src?: string | null; alt?: string; eager?: boolean; className?: string }) {
+  const [failed, setFailed] = useState<string>();
+  if (!src || src === failed) return <span className={`store-image-fallback ${className}`} role={alt ? "img" : undefined} aria-label={alt ? `${alt}（暂无图片）` : undefined}><ImageOff size={24} aria-hidden="true" /></span>;
+  return <img className={`store-image ${className}`} src={src} alt={alt} loading={eager ? "eager" : "lazy"} decoding="async" onError={() => setFailed(src)} />;
+}
+
+export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { ref.current?.showModal(); }, []);
+  return <dialog className="store-modal" ref={ref} aria-label={title} onCancel={(event) => { event.preventDefault(); onClose(); }}>
+    <header className="store-modal-heading"><h2>{title}</h2><button type="button" className="store-icon" aria-label="关闭" onClick={onClose}><X size={20} /></button></header>
+    {children}
+  </dialog>;
+}
+
+export function ReviewPhotos({ images }: { images: string[] }) {
+  const [active, setActive] = useState<number | null>(null);
+  return <>{images.length > 0 && <div className="store-review-photos">
+    {images.map((src, index) => <button type="button" key={`${src}-${index}`} aria-label={`放大第 ${index + 1} 张评价图片`} onClick={() => setActive(index)}><ProductImage src={src} /></button>)}
+  </div>}{active !== null && <Modal title={`评价图片 ${active + 1} / ${images.length}`} onClose={() => setActive(null)}>
+    <ProductImage src={images[active]} alt="顾客晒图" className="store-review-large" eager />
+    <Pagination page={active + 1} totalPages={images.length} onChange={(page) => setActive(page - 1)} />
+  </Modal>}</>;
+}
+
+export function Rating({ value }: { value: number }) {
+  return <span className="store-rating" aria-label={`评分 ${value.toFixed(1)} / 5`}><Star size={14} aria-hidden="true" />{value.toFixed(1)}</span>;
+}
+
+export function Quantity({ value, max, onChange, disabled, label = "数量" }: { value: number; max: number; onChange: (value: number) => void; disabled?: boolean; label?: string }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const limit = Math.max(1, Math.min(999, max));
+  function commit() {
+    if (draft === null) return;
+    const parsed = Number(draft);
+    setDraft(null);
+    if (!draft.trim() || !Number.isInteger(parsed)) return;
+    const next = Math.min(Math.max(1, parsed), limit);
+    if (next !== value) onChange(next);
+  }
+  return <div className="store-quantity">
+    <button type="button" disabled={disabled || value <= 1} aria-label={`减少${label}`} onClick={() => onChange(Math.min(value - 1, limit))}><Minus size={16} /></button>
+    <input aria-label={label} type="text" inputMode="numeric" value={draft ?? value} disabled={disabled}
+      onChange={(event) => setDraft(event.target.value)} onBlur={commit}
+      onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); } }} />
+    <button type="button" disabled={disabled || value >= limit} aria-label={`增加${label}`} onClick={() => onChange(value + 1)}><Plus size={16} /></button>
+  </div>;
+}
+
+export function ConfirmButton({ children, title, description, onConfirm, disabled }: { children: ReactNode; title: string; description: string; onConfirm: () => void; disabled?: boolean }) {
+  const [open, setOpen] = useState(false);
+  return <><button type="button" className="store-button danger" disabled={disabled} onClick={() => setOpen(true)}>{children}</button>
+    {open && <Modal title={title} onClose={() => setOpen(false)}><p>{description}</p><div className="store-actions">
+      <button type="button" className="store-button" onClick={() => setOpen(false)}>返回</button>
+      <button type="button" className="store-button primary" onClick={() => { setOpen(false); onConfirm(); }}>确认</button>
+    </div></Modal>}</>;
+}
+
+export function couponValue(coupon: Coupon) {
+  return coupon.discountType === "FIXED" ? `减 ${money(coupon.discountValue)}` : `${(100 - coupon.discountValue) / 10} 折`;
+}

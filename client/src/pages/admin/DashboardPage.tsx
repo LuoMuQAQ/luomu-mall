@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ArrowRight, CalendarDays, ChartNoAxesCombined, CircleDollarSign, Eye, Package, ShoppingBag, Users } from "lucide-react";
 import { Bar, CartesianGrid, Cell, ComposedChart, Line, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Link } from "react-router";
-import { query, useResource } from "./api";
+import { query, useResource } from "../../lib/api";
 import { DataTable, ExportLink, FilterForm, heading, money, number, Progress, Thumbnail } from "./ui";
 
 interface Report {
@@ -15,9 +15,10 @@ interface Report {
   lowStock: { id: number; skuCode: string; specSummary: string; stock: number; threshold: number; productId: number; title: string; coverUrl: string | null }[];
   lowStockCount: number;
 }
-const palette = ["#297052", "#639a80", "#92b7a4", "#bdd3c7", "#dce7e2", "#49675a", "#7c9188"];
+const palette = ["#18181b", "#c23a2b", "#52525b", "#a1a1aa", "#d4d4d8", "#3f3f46", "#71717a"];
 const shopDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
-const axis = { fill: "#59665f", fontSize: 11 };
+const axis = { fill: "var(--admin-axis)", fontSize: 11 };
+const tooltipItems = { color: "var(--lm-ink-secondary)" };
 const smallMoney = (value: number) => value >= 1_000_000 ? `${number(value / 1_000_000)}万` : number(value / 100);
 
 export default function DashboardPage() {
@@ -27,6 +28,7 @@ export default function DashboardPage() {
   const params = query(range);
   const report = useResource<Report>("/admin/analytics" + params);
   const data = report.data;
+  const categorySales = data?.categories.filter((item) => item.gmvCents > 0) ?? [];
   const metrics = data ? [
     { name: "成交总额", value: money(data.overview.gmvCents), Icon: CircleDollarSign },
     { name: "已支付订单", value: number(data.overview.paidOrders), Icon: ShoppingBag },
@@ -61,13 +63,13 @@ export default function DashboardPage() {
             <div className="trend-chart">
               <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                 <ComposedChart data={data.daily} margin={{ top: 9, right: 4, left: 4, bottom: 4 }}>
-                  <CartesianGrid vertical={false} stroke="#e7ece9" strokeDasharray="3 3" />
+                  <CartesianGrid vertical={false} stroke="var(--lm-soft-hover)" strokeDasharray="3 3" />
                   <XAxis dataKey="date" tickFormatter={(value: string) => value.slice(5).replace("-", "/")} minTickGap={24} tick={axis} tickLine={false} axisLine={false} />
                   <YAxis yAxisId="money" tick={axis} axisLine={false} tickLine={false} width={48} tickFormatter={smallMoney} />
                   <YAxis yAxisId="orders" orientation="right" tick={axis} axisLine={false} tickLine={false} width={28} allowDecimals={false} />
-                  <Tooltip labelFormatter={(value) => String(value)} formatter={(value, label) => label === "成交额" ? [money(Number(value)), label] : [number(Number(value)), label]} />
-                  <Bar name="订单量" dataKey="paidOrders" yAxisId="orders" fill="#c2dacd" radius={[4, 4, 0, 0]} maxBarSize={30} isAnimationActive={false} />
-                  <Line name="成交额" type="monotone" dataKey="gmvCents" yAxisId="money" stroke="#297052" strokeWidth={2.3} dot={false} activeDot={{ r: 4 }} isAnimationActive={false} />
+                  <Tooltip itemStyle={tooltipItems} labelFormatter={(value) => String(value)} formatter={(value, label) => label === "成交额" ? [money(Number(value)), label] : [number(Number(value)), label]} />
+                  <Bar name="订单量" dataKey="paidOrders" yAxisId="orders" fill="var(--lm-line-strong)" radius={[4, 4, 0, 0]} maxBarSize={30} isAnimationActive={false} />
+                  <Line name="成交额" type="monotone" dataKey="gmvCents" yAxisId="money" stroke="var(--lm-ink)" strokeWidth={2.3} dot={false} activeDot={{ r: 4, fill: "var(--lm-promo)" }} isAnimationActive={false} />
                 </ComposedChart>
               </ResponsiveContainer>
             </div>
@@ -77,16 +79,16 @@ export default function DashboardPage() {
             {data.overview.gmvCents > 0 ? <>
               <div className="donut">
                 <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                  <PieChart><Pie data={data.categories.filter((item) => item.gmvCents > 0)} dataKey="gmvCents" nameKey="name"
-                    outerRadius="93%" innerRadius="73%" stroke="#fff" strokeWidth={2} isAnimationActive={false}>
-                    {data.categories.filter((item) => item.gmvCents > 0).map((item, index) => <Cell key={item.name} fill={palette[index % palette.length]} />)}
-                  </Pie><Tooltip formatter={(value) => money(Number(value))} /></PieChart>
+                  <PieChart><Pie data={categorySales} dataKey="gmvCents" nameKey="name"
+                    outerRadius="93%" innerRadius="73%" stroke="var(--lm-surface)" strokeWidth={2} isAnimationActive={false}>
+                    {categorySales.map((item, index) => <Cell key={item.name} fill={palette[index % palette.length]} />)}
+                  </Pie><Tooltip itemStyle={tooltipItems} formatter={(value) => money(Number(value))} /></PieChart>
                 </ResponsiveContainer>
-                <div className="donut-label"><strong>{number(data.categories.filter((item) => item.gmvCents > 0).length)}</strong><span>成交品类</span></div>
+                <div className="donut-label"><strong>{number(categorySales.length)}</strong><span>成交品类</span></div>
               </div>
               <ul className="category-legend">
-                {data.categories.filter((item) => item.gmvCents > 0).map((item, index) => <li key={item.name}>
-                  <span><i style={{ backgroundColor: palette[index % palette.length] }} />{item.name}</span><strong>{number(item.sharePct)}%</strong>
+                {categorySales.map((item, index) => <li key={item.name}>
+                  <span><svg width="8" height="8" aria-hidden="true"><rect width="8" height="8" rx="2" fill={palette[index % palette.length]} /></svg>{item.name}</span><strong>{number(item.sharePct)}%</strong>
                 </li>)}
               </ul>
             </> : <div className="empty">该时段没有成交记录。</div>}

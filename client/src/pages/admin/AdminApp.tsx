@@ -1,9 +1,10 @@
-import { useEffect, useState, Suspense, lazy } from "react";
+import { useEffect, useRef, useState, Suspense, lazy } from "react";
 import type { FormEvent } from "react";
 import { ArrowRight, ChartNoAxesCombined, ChevronRight, ClipboardList, FolderTree, LayoutDashboard,
   LogOut, Mail, Menu, MessageSquare, Package, TicketPercent, Users, X } from "lucide-react";
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from "react-router";
-import { api, ApiError, useAction } from "./api";
+import { BrandMark } from "../../components/BrandMark";
+import { api, ApiError, useAction } from "../../lib/api";
 import { Feedback } from "./ui";
 import { CatalogPage, CategoriesPage, CouponsPage } from "./CatalogPages";
 import { OrdersPage, ReviewsPage, EmailsPage } from "./OrderPages";
@@ -32,11 +33,8 @@ const groups = [
   ] },
 ];
 
-function Brand() {
-  return <span className="brand"><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
-    <rect x="1" y="1" width="32" height="32" rx="6" fill="none" stroke="currentColor" />
-    <path d="M10 14h14M17 8v18m0-11-7 8m7-8 7 8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-  </svg><span>落木 <b>LUOMU</b></span></span>;
+function AdminBrand() {
+  return <span className="admin-brand"><BrandMark /><span>落木 <span className="brand-latin">LUOMU</span></span></span>;
 }
 
 function Login({ loggedIn }: { loggedIn: (user: User) => void }) {
@@ -51,18 +49,20 @@ function Login({ loggedIn }: { loggedIn: (user: User) => void }) {
       loggedIn(user);
     });
   }
-  return <div className="admin-root login-shell">
-    <section className="login-brand"><Brand /><h1>管理后台</h1><Link to="/">返回落木 <ArrowRight size={16} /></Link></section>
-    <section className="login-panel"><form onSubmit={submit}>
-      <h2>登录管理账号</h2><p>使用管理员或员工账号处理商品、订单和报表。</p>
-      <label>邮箱<input type="email" autoComplete="username" value={email} required onChange={(event) => setEmail(event.target.value)} /></label>
-      <label>密码<input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-      <Feedback error={action.error} />
-      <button className="button primary login-submit" disabled={action.busy}>{action.busy ? "正在登录…" : "登录后台"}<ArrowRight size={17} /></button>
-      {import.meta.env.DEV && import.meta.env.VITE_ENABLE_DEMO_QUICKFILL !== "false" &&
-        <button className="text-button demo-button" type="button" onClick={() => { setEmail("admin@luomu.demo"); setPassword("LuoMu@Admin2026"); }}>填入本地演示账号</button>}
-    </form></section>
-  </div>;
+  return <main className="admin-root login-shell">
+    <section className="surface login-panel" aria-labelledby="admin-login-title">
+      <header><AdminBrand /><h1 id="admin-login-title">管理后台</h1><p>使用管理员或员工账号处理商品、订单和报表。</p></header>
+      <form onSubmit={submit}>
+        <label>邮箱<input type="email" autoComplete="username" value={email} required onChange={(event) => setEmail(event.target.value)} /></label>
+        <label>密码<input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+        <Feedback error={action.error} />
+        <button className="button primary login-submit" disabled={action.busy}>{action.busy ? "正在登录…" : "登录后台"}<ArrowRight aria-hidden="true" size={17} /></button>
+        {import.meta.env.DEV && import.meta.env.VITE_ENABLE_DEMO_QUICKFILL !== "false" &&
+          <button className="text-button demo-button" type="button" onClick={() => { setEmail("admin@luomu.demo"); setPassword("LuoMu@Admin2026"); }}>填入本地演示账号</button>}
+      </form>
+    </section>
+    <Link className="text-button" to="/">返回商城前台 <ArrowRight aria-hidden="true" size={15} /></Link>
+  </main>;
 }
 
 export default function AdminApp() {
@@ -70,13 +70,20 @@ export default function AdminApp() {
   const [initialError, setInitialError] = useState("");
   const [revision, setRevision] = useState(0);
   const [menu, setMenu] = useState(false);
+  const menuToggle = useRef<HTMLButtonElement>(null);
+  const menuClose = useRef<HTMLButtonElement>(null);
   const signout = useAction();
   const location = useLocation();
   useEffect(() => { window.scrollTo(0, 0); }, [location.pathname]);
+  useEffect(() => { if (menu) menuClose.current?.focus(); }, [menu]);
+  function closeMenu() {
+    setMenu(false);
+    if (menu) menuToggle.current?.focus();
+  }
   useEffect(() => {
     const controller = new AbortController();
-    function handleSignout() { setUser(null); }
-    window.addEventListener("luomu:signout", handleSignout);
+    function handleSignout() { setMenu(false); setUser(null); }
+    window.addEventListener("luomu:admin-signout", handleSignout);
     api<User>("/auth/me", { signal: controller.signal }).then((account) => {
       if (!controller.signal.aborted) setUser(account.role === "CUSTOMER" ? null : account);
     }).catch((error: unknown) => {
@@ -84,33 +91,35 @@ export default function AdminApp() {
       if (error instanceof ApiError && error.status === 401) setUser(null);
       else setInitialError("暂时无法连接后台，请重试。");
     });
-    return () => { controller.abort(); window.removeEventListener("luomu:signout", handleSignout); };
+    return () => { controller.abort(); window.removeEventListener("luomu:admin-signout", handleSignout); };
   }, [revision]);
   if (initialError) return <div className="admin-root start-state" role="alert">{initialError}<button className="button" onClick={() => { setInitialError(""); setRevision(revision + 1); }}>重试</button></div>;
   if (user === undefined) return <div className="admin-root start-state" role="status">正在检查账号…</div>;
   if (!user) return <Login loggedIn={setUser} />;
   const entry = groups.flatMap((group) => group.links).find((link) => link.path === location.pathname);
 
-  return <div className="admin-root admin-shell">
-    {menu && <button type="button" className="mobile-backdrop" aria-label="收起导航" onClick={() => setMenu(false)} />}
-    <aside className={`admin-rail${menu ? " expanded" : ""}`}>
-      <Link className="rail-brand" to={dashboard} onClick={() => setMenu(false)}><Brand /></Link>
-      <button className="icon-button mobile-close" type="button" aria-label="收起导航" onClick={() => setMenu(false)}><X size={21} /></button>
+  return <div className="admin-root admin-shell" onKeyDown={(event) => {
+    if (menu && event.key === "Escape" && !event.defaultPrevented) closeMenu();
+  }}>
+    {menu && <button type="button" className="mobile-backdrop" tabIndex={-1} aria-label="收起导航" onClick={closeMenu} />}
+    <aside id="admin-rail" className={`admin-rail${menu ? " expanded" : ""}`}>
+      <Link className="rail-brand" to={dashboard} onClick={closeMenu}><AdminBrand /></Link>
+      <button ref={menuClose} className="icon-button mobile-close" type="button" aria-label="收起导航" onClick={closeMenu}><X size={21} /></button>
       <nav aria-label="管理导航">{groups.map((group) => <div className="nav-group" key={group.label}>
         <span className="nav-label">{group.label}</span>
-        {group.links.map(({ path, name, icon: Icon }) => <NavLink end key={path} to={path} onClick={() => setMenu(false)}>
-          <Icon size={18} strokeWidth={1.8} />{name}</NavLink>)}
+        {group.links.map(({ path, name, icon: Icon }) => <NavLink end key={path} to={path} onClick={closeMenu}>
+          <Icon aria-hidden="true" size={18} strokeWidth={1.8} />{name}</NavLink>)}
       </div>)}</nav>
       <div className="rail-account"><span className="avatar">{user.nickname.trim().slice(0, 1)}</span>
         <div><strong>{user.nickname}</strong><small>{user.role === "ADMIN" ? "管理员" : "员工"}</small></div>
         <button className="icon-button" aria-label="退出登录" title="退出登录" disabled={signout.busy}
-          onClick={() => void signout.run(async () => { await api("/auth/logout", { method: "POST" }); setUser(null); })}><LogOut size={18} /></button>
+          onClick={() => void signout.run(async () => { await api("/auth/logout", { method: "POST" }); setMenu(false); setUser(null); })}><LogOut size={18} /></button>
       </div>
     </aside>
     <div className="admin-workspace">
-      <header className="admin-topbar"><button className="icon-button mobile-menu" aria-label="打开导航" aria-expanded={menu} onClick={() => setMenu(!menu)}><Menu size={21} /></button>
-        <span>管理后台</span><ChevronRight aria-hidden="true" size={14} /><strong>{entry?.name ?? "经营概览"}</strong>
-        <Link to="/" className="top-link">返回落木 <ArrowRight size={15} /></Link>
+      <header className="admin-topbar"><button ref={menuToggle} className="icon-button mobile-menu" type="button" aria-label="打开导航" aria-controls="admin-rail" aria-expanded={menu} onClick={() => setMenu(!menu)}><Menu size={21} /></button>
+        <div className="admin-breadcrumb"><span>管理后台</span><ChevronRight aria-hidden="true" size={14} /><strong>{entry?.name ?? "经营概览"}</strong></div>
+        <Link to="/" className="top-link">返回商城前台 <ArrowRight aria-hidden="true" size={15} /></Link>
       </header>
       <main className="admin-content">
         <Feedback error={signout.error} />
