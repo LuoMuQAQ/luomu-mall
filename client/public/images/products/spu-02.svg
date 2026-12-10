@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480" role="img" aria-labelledby="title">
+  <title id="title">折线笔记本支架商品占位图</title>
+  <rect width="480" height="480" fill="#f4f3ef"/>
+  <rect x="40" y="40" width="400" height="400" fill="none" stroke="#b9b7af"/>
+  <g text-anchor="middle" font-family="sans-serif" fill="#292925">
+    <text x="240" y="190" font-size="16">数码办公 · LM-SPU-02</text>
+    <text x="240" y="244" font-size="28">折线笔记本支架</text>
+    <text x="240" y="291" font-size="16">商品图待替换</text>
+  </g>
+</svg>
