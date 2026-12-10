@@ -10,6 +10,8 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "start": "pnpm --filter server start",
-    "db:init": "pnpm --filter server db:init"
+    "db:init": "pnpm --filter server db:init",
+    "test:unit": "pnpm --filter server test:unit",
+    "test:integration": "pnpm db:init --test && pnpm --filter server test:integration"
   }
 }

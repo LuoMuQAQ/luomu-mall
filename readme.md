@@ -6,8 +6,8 @@
 
 ## 项目状态
 
-- **已完成 M1**。前后端骨架可本地启动，开发库和测试库均已验证建表及演示数据初始化。
-- **下一步是 M2**。实现会话认证、商品查询、购物车、订单事务、超时关单、收藏评价和订单邮件。
+- **已完成 M2**。登录会话、商品搜索、地址与购物车、订单事务和自动关单、收藏评价及订单邮件已通过本地验证。
+- **下一步是 M3**。根据前台设计稿实现商品浏览、结算和订单页面，接入现有 API。
 
 ## 本地启动
 
@@ -43,6 +43,26 @@ pnpm dev
 | `database/` | MySQL 表结构及演示数据 |
 
 运行 `pnpm typecheck` 检查类型，运行 `pnpm build` 构建应用。在 PowerShell 中设置 `$env:NODE_ENV = "production"` 并运行 `pnpm start`，Express 将从同一个端口提供前端和 API。
+
+## M2 接口与验证
+
+| 路径前缀 | 用法 |
+| --- | --- |
+| `/api/auth` | 注册、登录、注销、当前用户、编辑资料。登录后浏览器通过 `lm_session` 保持会话。 |
+| `/api/catalog` | 商品列表支持 `page`、`pageSize`、`keyword`、`categoryId`、`minPriceCents`、`maxPriceCents` 和 `sort`。详情返回可售规格，公开评价返回评分分布。 |
+| `/api/addresses`、`/api/cart` | 管理收货地址、默认地址和购物车。加购使用 `skuId`、`quantity`，购物车详情返回库存可用状态及勾选状态。 |
+| `/api/orders` | 试算与下单接收 `cartItemIds`、`addressId` 和可选的 `couponCode`、`buyerRemark`。金额由后端用整数分计算，先减优惠券，再减会员折扣。下单返回 `expiresAt` 供前端倒计时。 |
+| `/api/favorites`、`/api/reviews` | 收藏按商品 ID 操作。评价按已完成订单的明细提交。上传使用 `POST /api/reviews/upload` 的 multipart `image` 字段，单张 JPEG、PNG 或 WebP 上限 5 MB。提交评价时可通过 `images` 传入最多 5 个返回的图片地址。 |
+| `/api/admin` | 管理账号可查询订单、发货、取消和手动扫超时单，也可隐藏或回复评价，查看邮件及重试失败的 SMTP 投递。 |
+
+开发默认使用 `MAIL_MODE=mock`，付款、发货和收货邮件可预览。启用真实投递时设置 `MAIL_MODE=smtp` 并填入 `SMTP_*`。反向代理环境根据实际部署设置 `TRUST_PROXY_HOPS` 和 `APP_ORIGIN`。
+
+```powershell
+pnpm test:unit
+pnpm test:integration
+```
+
+集成测试使用 `DB_TEST_NAME` 对应的 MySQL 库，启动临时 API 服务并清理本次测试创建的数据与图片。
 
 ## 版本管理
 

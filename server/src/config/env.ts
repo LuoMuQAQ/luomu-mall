@@ -7,11 +7,7 @@ const envFile = resolve(workspaceRoot, ".env");
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 
 function readPort(name: string, fallback: number): number {
-  const port = Number(process.env[name] ?? fallback);
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-    throw new Error(`${name} 必须是 1 到 65535 之间的整数。`);
-  }
-  return port;
+  return readInteger(name, fallback, 1, 65_535);
 }
 
 export function getDatabaseOptions(test = false) {
@@ -42,4 +38,12 @@ export function getDatabaseOptions(test = false) {
 
 export function getHttpOptions() {
   return { host: process.env.HOST ?? "127.0.0.1", port: readPort("PORT", 3000) };
+}
+
+export function readInteger(name: string, fallback: number, min: number, max: number) {
+  const value = Number(process.env[name] ?? fallback);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${name} 必须是 ${min} 到 ${max} 之间的整数。`);
+  }
+  return value;
 }
