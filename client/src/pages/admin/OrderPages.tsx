@@ -233,12 +233,15 @@ export function OrdersPage() {
   const [page, setPage] = useState(1);
   const [sweepResult, setSweepResult] = useState("");
   const [params, setParams] = useSearchParams();
-  const orderNo = params.get("order");
+  // 校验、请求与身份比较统一使用同一规范值，避免小写链接拿到大写订单号后正文空白。
+  const rawOrderNo = params.get("order")?.trim();
+  const orderNo = rawOrderNo ? rawOrderNo.toUpperCase() : null;
+  const validOrderNo = Boolean(orderNo && /^LM[A-Z0-9-]{1,38}$/.test(orderNo));
   const list = useResource<Page<Order>>("/admin/orders" + query({ ...filters, page }), {
     keepPreviousData: true,
   });
   const detail = useResource<OrderDetail>(
-    orderNo ? "/admin/orders/" + encodeURIComponent(orderNo) : null,
+    validOrderNo && orderNo ? "/admin/orders/" + encodeURIComponent(orderNo) : null,
   );
   const action = useAction();
 
@@ -337,17 +340,32 @@ export function OrdersPage() {
 
       {orderNo && (
         <Drawer key={orderNo} title={`订单 ${orderNo}`} close={() => setParams({})}>
-          <Progress {...detail} retry={detail.reload}>
-            {detail.data && detail.data.orderNo === orderNo && (
-              <OrderDrawerBody
-                key={detail.data.orderNo}
-                order={detail.data}
-                expectedOrderNo={orderNo}
-                refreshing={detail.refreshing}
-                refresh={refresh}
-              />
-            )}
-          </Progress>
+          {!validOrderNo ? (
+            <div className="adm-state" role="alert">
+              <p>订单号无效，请检查链接中的订单编号。</p>
+            </div>
+          ) : (
+            <Progress
+              loading={detail.loading}
+              error={
+                detail.error ??
+                (detail.data && detail.data.orderNo !== orderNo
+                  ? "订单身份不一致，请关闭后重新打开这笔订单。"
+                  : undefined)
+              }
+              retry={detail.reload}
+            >
+              {detail.data && detail.data.orderNo === orderNo && (
+                <OrderDrawerBody
+                  key={detail.data.orderNo}
+                  order={detail.data}
+                  expectedOrderNo={orderNo}
+                  refreshing={detail.refreshing}
+                  refresh={refresh}
+                />
+              )}
+            </Progress>
+          )}
         </Drawer>
       )}
     </>

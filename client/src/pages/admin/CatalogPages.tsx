@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent, FormEvent } from "react";
 import { ImagePlus, Plus, Upload, X } from "lucide-react";
 import { useSearchParams } from "react-router";
-import { api, query, useAction, useResource } from "../../lib/api";
+import { api, message, query, useAction, useResource } from "../../lib/api";
 import type { Page } from "../../lib/api";
 import {
   Badge,
@@ -274,12 +274,16 @@ function ProductForm({
   product,
   expectedProductId,
   categories,
+  instance,
   saved,
+  failed,
 }: {
   product?: Product;
   expectedProductId?: number;
   categories: Category[];
-  saved: () => void;
+  instance: number;
+  saved: (instance: number) => void;
+  failed: (instance: number, reason: unknown) => void;
 }) {
   const [skus, setSkus] = useState(() =>
     product?.skus.length ? product.skus.map(skuFields) : [skuFields()],
@@ -328,11 +332,16 @@ function ProductForm({
           isActive: sku.isActive,
         })),
       };
-      await api("/admin/products" + (targetId !== undefined ? "/" + targetId : ""), {
-        method: targetId !== undefined ? "PUT" : "POST",
-        json: body,
-      });
-      saved();
+      try {
+        await api("/admin/products" + (targetId !== undefined ? "/" + targetId : ""), {
+          method: targetId !== undefined ? "PUT" : "POST",
+          json: body,
+        });
+        saved(instance);
+      } catch (error) {
+        failed(instance, error);
+        throw error;
+      }
     });
   }
 
@@ -599,8 +608,18 @@ export function CatalogPage() {
   const cat = useResource<Category[]>("/admin/categories");
   const detail = useResource<Product>(editId !== undefined ? "/admin/products/" + editId : null);
   const action = useAction();
+  const [lateNotice, setLateNotice] = useState("");
+  // 每次 edit 参数变化（含关闭、切换、浏览器前进后退）都生成新的编辑实例标识。
+  const editEpoch = useRef(0);
+  const editValue = useRef<string | null>(null);
+  if (editValue.current !== edit) {
+    editValue.current = edit;
+    editEpoch.current += 1;
+  }
+  const editInstance = editEpoch.current;
 
   function open(id: string | number) {
+    setLateNotice("");
     setParams((existing) => {
       const next = new URLSearchParams(existing);
       next.set("edit", String(id));
@@ -608,6 +627,7 @@ export function CatalogPage() {
     });
   }
   function close() {
+    setLateNotice("");
     setParams((existing) => {
       const next = new URLSearchParams(existing);
       next.delete("edit");
@@ -635,7 +655,7 @@ export function CatalogPage() {
           </button>
         }
       />
-      <Feedback error={action.error} notice={action.notice} />
+      <Feedback error={action.error} notice={action.notice || lateNotice} />
       <div className="adm-surface">
         <div className="adm-split-bar">
           <FilterForm
@@ -749,7 +769,11 @@ export function CatalogPage() {
       </div>
 
       {edit && (
-        <Drawer key={edit} title={edit === "new" ? "新增商品" : "编辑商品"} close={close}>
+        <Drawer
+          key={`${editInstance}:${edit}`}
+          title={edit === "new" ? "新增商品" : "编辑商品"}
+          close={close}
+        >
           <Progress
             loading={validEdit && (cat.loading || detail.loading)}
             error={!validEdit ? "商品编号无效。" : cat.error || detail.error}
@@ -766,14 +790,26 @@ export function CatalogPage() {
               cat.data &&
               (edit === "new" || (detail.data && detail.data.id === editId)) && (
                 <ProductForm
-                  key={edit === "new" ? "new" : `product-${detail.data!.id}`}
+                  key={`${editInstance}:${edit === "new" ? "new" : `product-${detail.data!.id}`}`}
                   product={edit === "new" ? undefined : detail.data}
                   expectedProductId={edit === "new" ? undefined : editId}
                   categories={cat.data}
-                  saved={() => {
+                  instance={editInstance}
+                  saved={(fromInstance) => {
+                    if (fromInstance !== editEpoch.current) {
+                      // 迟到结果只刷新列表，不关闭当前抽屉，也不重置当前草稿与焦点。
+                      setLateNotice("商品已保存；当前编辑未关闭，草稿保持不变。");
+                      list.reload();
+                      return;
+                    }
                     close();
                     setPage(1);
                     list.reload();
+                  }}
+                  failed={(fromInstance, reason) => {
+                    if (fromInstance !== editEpoch.current) {
+                      setLateNotice(`商品保存失败：${message(reason)}`);
+                    }
                   }}
                 />
               )}
@@ -787,13 +823,22 @@ export function CatalogPage() {
 export function CategoriesPage() {
   const list = useResource<Category[]>("/admin/categories");
   const [edit, setEdit] = useState<Category | "new" | null>(null);
+  const [lateNotice, setLateNotice] = useState("");
   const action = useAction();
   const drawer = useAction();
+  const editorEpoch = useRef(0);
   const current = typeof edit === "object" && edit !== null ? edit : undefined;
+
+  function openEditor(value: Category | "new") {
+    editorEpoch.current += 1;
+    setLateNotice("");
+    setEdit(value);
+  }
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const instance = editorEpoch.current;
     void drawer.run(async () => {
       await api("/admin/categories" + (current ? "/" + current.id : ""), {
         method: current ? "PUT" : "POST",
@@ -805,7 +850,8 @@ export function CategoriesPage() {
           isActive: form.has("isActive"),
         },
       });
-      setEdit(null);
+      if (instance === editorEpoch.current) setEdit(null);
+      else setLateNotice("分类已保存；当前编辑未关闭。");
       list.reload();
     });
   }
@@ -816,12 +862,12 @@ export function CategoriesPage() {
         title="商品分类"
         description="维护两级商品分类与前台目录展示顺序。"
         action={
-          <button type="button" className="adm-btn primary" onClick={() => setEdit("new")}>
+          <button type="button" className="adm-btn primary" onClick={() => openEditor("new")}>
             <Plus size={15} /> 新增分类
           </button>
         }
       />
-      <Feedback error={action.error} notice={action.notice} />
+      <Feedback error={action.error} notice={action.notice || lateNotice} />
       <Progress {...list} retry={list.reload}>
         {list.data && (
           <div className="adm-surface">
@@ -838,7 +884,7 @@ export function CategoriesPage() {
                 number(item.sortOrder),
                 <Badge value={item.isActive ? "ACTIVE" : "DISABLED"} />,
                 <div className="adm-row-actions">
-                  <button type="button" className="adm-text-btn" onClick={() => setEdit(item)}>
+                  <button type="button" className="adm-text-btn" onClick={() => openEditor(item)}>
                     编辑
                   </button>
                   <button
@@ -952,7 +998,17 @@ const shanghaiTime = (value: string | number) =>
     .format(new Date(value))
     .replace(" ", "T");
 
-function CouponForm({ coupon, saved }: { coupon?: Coupon; saved: () => void }) {
+function CouponForm({
+  coupon,
+  instance,
+  saved,
+  failed,
+}: {
+  coupon?: Coupon;
+  instance: number;
+  saved: (instance: number) => void;
+  failed: (instance: number, reason: unknown) => void;
+}) {
   const [type, setType] = useState<Coupon["discountType"]>(coupon?.discountType ?? "FIXED");
   const action = useAction();
 
@@ -962,23 +1018,28 @@ function CouponForm({ coupon, saved }: { coupon?: Coupon; saved: () => void }) {
     void action.run(async () => {
       const cap = str(form, "maxDiscountCents");
       const quota = str(form, "totalQuota");
-      await api("/admin/coupons" + (coupon ? "/" + coupon.id : ""), {
-        method: coupon ? "PUT" : "POST",
-        json: {
-          code: str(form, "code"),
-          title: str(form, "title"),
-          discountType: type,
-          discountValue:
-            type === "FIXED" ? toCents(str(form, "amount")) : Number(str(form, "amount")),
-          minOrderCents: toCents(str(form, "minOrderCents")),
-          maxDiscountCents: cap ? toCents(cap) : null,
-          totalQuota: quota ? Number(quota) : null,
-          startsAt: new Date(str(form, "startsAt") + "+08:00").toISOString(),
-          endsAt: new Date(str(form, "endsAt") + "+08:00").toISOString(),
-          isActive: form.has("isActive"),
-        },
-      });
-      saved();
+      try {
+        await api("/admin/coupons" + (coupon ? "/" + coupon.id : ""), {
+          method: coupon ? "PUT" : "POST",
+          json: {
+            code: str(form, "code"),
+            title: str(form, "title"),
+            discountType: type,
+            discountValue:
+              type === "FIXED" ? toCents(str(form, "amount")) : Number(str(form, "amount")),
+            minOrderCents: toCents(str(form, "minOrderCents")),
+            maxDiscountCents: cap ? toCents(cap) : null,
+            totalQuota: quota ? Number(quota) : null,
+            startsAt: new Date(str(form, "startsAt") + "+08:00").toISOString(),
+            endsAt: new Date(str(form, "endsAt") + "+08:00").toISOString(),
+            isActive: form.has("isActive"),
+          },
+        });
+        saved(instance);
+      } catch (error) {
+        failed(instance, error);
+        throw error;
+      }
     });
   }
 
@@ -1100,7 +1161,15 @@ function CouponForm({ coupon, saved }: { coupon?: Coupon; saved: () => void }) {
 export function CouponsPage() {
   const list = useResource<Coupon[]>("/admin/coupons");
   const [edit, setEdit] = useState<Coupon | "new" | null>(null);
+  const [lateNotice, setLateNotice] = useState("");
   const action = useAction();
+  const editorEpoch = useRef(0);
+
+  function openEditor(value: Coupon | "new") {
+    editorEpoch.current += 1;
+    setLateNotice("");
+    setEdit(value);
+  }
 
   return (
     <>
@@ -1108,12 +1177,12 @@ export function CouponsPage() {
         title="优惠券"
         description="管理满减规则、有效时段与核销名额。"
         action={
-          <button type="button" className="adm-btn primary" onClick={() => setEdit("new")}>
+          <button type="button" className="adm-btn primary" onClick={() => openEditor("new")}>
             <Plus size={15} /> 新增优惠券
           </button>
         }
       />
-      <Feedback error={action.error} notice={action.notice} />
+      <Feedback error={action.error} notice={action.notice || lateNotice} />
       <Progress {...list} retry={list.reload}>
         {list.data && (
           <div className="adm-surface">
@@ -1135,7 +1204,7 @@ export function CouponsPage() {
                 </span>,
                 <Badge value={item.isActive ? "ACTIVE" : "DISABLED"} />,
                 <div className="adm-row-actions">
-                  <button type="button" className="adm-text-btn" onClick={() => setEdit(item)}>
+                  <button type="button" className="adm-text-btn" onClick={() => openEditor(item)}>
                     编辑
                   </button>
                   <button
@@ -1162,16 +1231,27 @@ export function CouponsPage() {
 
       {edit && (
         <Drawer
-          key={edit === "new" ? "new" : `coupon-${edit.id}`}
+          key={editorEpoch.current + ":" + (edit === "new" ? "new" : `coupon-${edit.id}`)}
           title={edit === "new" ? "新增优惠券" : "编辑优惠券"}
           close={() => setEdit(null)}
         >
           <CouponForm
-            key={edit === "new" ? "new" : `coupon-${edit.id}`}
+            key={editorEpoch.current + ":" + (edit === "new" ? "new" : `coupon-${edit.id}`)}
             coupon={edit === "new" ? undefined : edit}
-            saved={() => {
+            instance={editorEpoch.current}
+            saved={(fromInstance) => {
+              if (fromInstance !== editorEpoch.current) {
+                setLateNotice("优惠券已保存；当前编辑未关闭，草稿保持不变。");
+                list.reload();
+                return;
+              }
               setEdit(null);
               list.reload();
+            }}
+            failed={(fromInstance, reason) => {
+              if (fromInstance !== editorEpoch.current) {
+                setLateNotice(`优惠券保存失败：${message(reason)}`);
+              }
             }}
           />
         </Drawer>

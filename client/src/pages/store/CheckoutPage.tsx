@@ -1,7 +1,7 @@
 import { ArrowLeft, Plus } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { api, ApiError, message, useResource } from "../../lib/api";
+import { api, ApiError, message, newSubmissionKey, useResource } from "../../lib/api";
 import { date, memberDiscount, memberTier, money, number } from "../../lib/format";
 import { AddressForm } from "./AddressForm";
 import { useStore } from "./StoreContext";
@@ -16,6 +16,31 @@ type QuoteRequest =
   | { kind: "cart"; cartItemIds: number[]; addressId: number; couponCode?: string }
   | { kind: "direct"; skuId: number; quantity: number; addressId: number; couponCode?: string };
 
+type OrderPayload =
+  | {
+      kind: "cart";
+      cartItemIds: number[];
+      addressId: number;
+      couponCode?: string;
+      buyerRemark?: string;
+    }
+  | {
+      kind: "direct";
+      skuId: number;
+      quantity: number;
+      addressId: number;
+      couponCode?: string;
+      buyerRemark?: string;
+    };
+
+interface PendingSubmission {
+  key: string;
+  userId: number;
+  payload: OrderPayload;
+  createdAt: string;
+  lastError?: string;
+}
+
 interface Quote {
   subtotalCents: number;
   couponDiscountCents: number;
@@ -23,6 +48,7 @@ interface Quote {
   shippingFeeCents: number;
   payableAmountCents: number;
   memberTier: MemberTier;
+  couponCode: string | null;
   items: (Pick<CartItem, "productId" | "title" | "coverUrl" | "specSummary" | "priceCents" | "quantity"> & {
     cartItemId: number | null;
     skuId: number;
@@ -36,6 +62,11 @@ interface QuoteState {
   result: QuoteResult;
   lastSubtotal?: { itemsKey: string; cents: number };
 }
+
+const SUBMISSION_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+const SUBMISSION_PREFIX = "luomu.checkout.submission.";
+const QUOTE_TIMEOUT_MS = 15_000;
+const ORDER_TIMEOUT_MS = 20_000;
 
 function parsePositiveInt(raw: string | null, max = Number.MAX_SAFE_INTEGER): number | null {
   if (!raw || !/^[1-9]\d*$/.test(raw)) return null;
@@ -66,13 +97,116 @@ function couponSavingCents(subtotalCents: number, coupon: Coupon): number {
   return Math.min(raw, coupon.maxDiscountCents ?? subtotalCents, subtotalCents);
 }
 
-function CheckoutContents({ mode }: { mode: CheckoutMode }) {
-  const { coupons, refreshCart } = useStore();
+function storage(): Storage | undefined {
+  try {
+    return typeof window === "undefined" ? undefined : window.sessionStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+function readPendingSubmission(key: string, userId: number): PendingSubmission | undefined {
+  const box = storage();
+  if (!box) return undefined;
+  try {
+    const raw = box.getItem(SUBMISSION_PREFIX + key);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as Partial<PendingSubmission>;
+    const payload = parsed.payload;
+    const validPayload =
+      payload &&
+      typeof payload === "object" &&
+      payload.kind === "cart"
+        ? Array.isArray(payload.cartItemIds) && Number.isSafeInteger(payload.addressId)
+        : payload &&
+            typeof payload === "object" &&
+            payload.kind === "direct" &&
+            Number.isSafeInteger(payload.skuId) &&
+            Number.isSafeInteger(payload.quantity) &&
+            Number.isSafeInteger(payload.addressId);
+    if (parsed.key !== key || parsed.userId !== userId || !validPayload) {
+      box.removeItem(SUBMISSION_PREFIX + key);
+      return undefined;
+    }
+    return parsed as PendingSubmission;
+  } catch {
+    return undefined;
+  }
+}
+
+function writePendingSubmission(value: PendingSubmission) {
+  try {
+    storage()?.setItem(SUBMISSION_PREFIX + value.key, JSON.stringify(value));
+  } catch {
+    /* 浏览器禁用存储时，提交标识仍由 URL 保持；只是无法跨刷新恢复原参数。 */
+  }
+}
+
+function clearPendingSubmission(key: string) {
+  try {
+    storage()?.removeItem(SUBMISSION_PREFIX + key);
+  } catch {
+    /* 忽略存储异常。 */
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, milliseconds: number, text: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = globalThis.setTimeout(() => reject(new Error(text)), milliseconds);
+    promise.then(
+      (value) => {
+        globalThis.clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        globalThis.clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+/** 无法确定服务端是否已提交的失败：网络中断、超时、5xx。明确的 4xx 业务错误不在此列。 */
+function isAmbiguousFailure(error: unknown): boolean {
+  if (error instanceof ApiError) return error.status >= 500 || error.status === 408 || error.status === 425;
+  return true;
+}
+
+function ambiguousFailureMessage(error: unknown): string {
+  if (error instanceof ApiError) return `${error.message} 未能确认订单是否已创建。`;
+  if (error instanceof DOMException && error.name === "AbortError") {
+    return "订单请求超时，未能确认订单是否已创建。";
+  }
+  return "网络连接中断，未能确认订单是否已创建。";
+}
+
+function orderBody(payload: OrderPayload, submissionKey: string) {
+  const common = {
+    addressId: payload.addressId,
+    couponCode: payload.couponCode,
+    buyerRemark: payload.buyerRemark,
+    submissionKey,
+  };
+  return payload.kind === "cart"
+    ? { ...common, cartItemIds: payload.cartItemIds }
+    : { ...common, skuId: payload.skuId, quantity: payload.quantity };
+}
+
+function CheckoutContents({
+  mode,
+  submissionKey,
+  onNewSubmission,
+}: {
+  mode: CheckoutMode;
+  submissionKey: string;
+  onNewSubmission: () => void;
+}) {
+  const { coupons, couponResource, refreshCart, user } = useStore();
   const navigate = useNavigate();
   const isDirect = mode.kind === "direct";
   const cart = useResource<{ items: CartItem[] }>(isDirect ? null : "/cart");
   const addresses = useResource<Address[]>("/addresses", { keepPreviousData: true });
-  const [addressChoice, setAddressChoice] = useState<number>();
+  const [addressChoice, setAddressChoice] = useState<number | null | undefined>();
   const [pendingAddresses, setPendingAddresses] = useState<Address[]>([]);
   const [addingAddress, setAddingAddress] = useState(false);
   const [showBreakdown, setShowBreakdown] = useState(false);
@@ -82,10 +216,22 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
   const [quote, setQuote] = useState<QuoteState>();
   const [revision, revise] = useState(0);
   const [placing, setPlacing] = useState(false);
-  const [submitError, setSubmitError] = useState<{ request: QuoteRequest; error: unknown }>();
+  const [quoteRecovery, setQuoteRecovery] = useState(false);
+  const [quoteRecoveryError, setQuoteRecoveryError] = useState("");
+  const [recoveryNote, setRecoveryNote] = useState("");
+  const [orderError, setOrderError] = useState<{ message: string; code?: string }>();
+  const [needsNewSubmission, setNeedsNewSubmission] = useState(false);
+  const [unavailableCoupons, setUnavailableCoupons] = useState<ReadonlySet<string>>(() => new Set());
+  const [pending, setPending] = useState<PendingSubmission | undefined>(() =>
+    user ? readPendingSubmission(submissionKey, user.id) : undefined,
+  );
+  const [pendingError, setPendingError] = useState(() => pending?.lastError ?? "");
+  const [confirming, setConfirming] = useState(false);
   const submitting = useRef(false);
-  const quoteSeq = useRef(0);
+  const recovering = useRef(false);
+  const confirmingSubmission = useRef(false);
   const active = useRef(false);
+  const quoteSeq = useRef(0);
 
   useEffect(() => {
     active.current = true;
@@ -136,10 +282,13 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
     ];
   }, [addresses.data, pendingAddresses]);
 
+  // addressChoice === null 表示恢复后发现原地址已不可用，必须由用户重新选择，不能静默回退到其他地址。
   const selectedAddress =
-    addressChoice !== undefined
-      ? addressList?.find((address) => address.id === addressChoice)
-      : addressList?.find((address) => address.isDefault) ?? addressList?.[0];
+    addressChoice === null
+      ? undefined
+      : addressChoice !== undefined
+        ? addressList?.find((address) => address.id === addressChoice)
+        : addressList?.find((address) => address.isDefault) ?? addressList?.[0];
   const addressId = selectedAddress?.id;
 
   const request = useMemo<QuoteRequest | null>(() => {
@@ -150,13 +299,18 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
     }
     if (!cartItemIds?.length || cartItemIds.length > 100) return null;
     return { kind: "cart", cartItemIds, ...common };
+  // revision 与业务字段分开：即使地址、SKU、件数或 items 完全没变，也能强制发出新试算。
   }, [addressId, cartItemIds, code, itemsKey, mode, revision]);
 
   useEffect(() => {
     const seq = ++quoteSeq.current;
     if (!request) return;
-    setSubmitError(undefined);
     const controller = new AbortController();
+    let timedOut = false;
+    const timer = globalThis.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, QUOTE_TIMEOUT_MS);
     const payload =
       request.kind === "direct"
         ? {
@@ -176,7 +330,20 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
       signal: controller.signal,
     }).then(
       (data) => {
-        if (controller.signal.aborted || quoteSeq.current !== seq) return;
+        globalThis.clearTimeout(timer);
+        if (controller.signal.aborted && !timedOut) return;
+        if (quoteSeq.current !== seq) return;
+        setQuoteRecoveryError("");
+        setRecoveryNote("");
+        if (data.couponCode) {
+          setUnavailableCoupons((current) => {
+            const key = data.couponCode!.toUpperCase();
+            if (!current.has(key)) return current;
+            const next = new Set(current);
+            next.delete(key);
+            return next;
+          });
+        }
         setQuote({
           request,
           result: { data },
@@ -184,73 +351,186 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
         });
       },
       (error: unknown) => {
-        if (controller.signal.aborted || quoteSeq.current !== seq) return;
+        globalThis.clearTimeout(timer);
+        if (controller.signal.aborted && !timedOut) return;
+        if (quoteSeq.current !== seq) return;
+        if (
+          !timedOut &&
+          error instanceof ApiError &&
+          error.code === "COUPON_UNAVAILABLE" &&
+          request.couponCode
+        ) {
+          setUnavailableCoupons((current) => {
+            const currentKey = request.couponCode!.toUpperCase();
+            if (current.has(currentKey)) return current;
+            const next = new Set(current);
+            next.add(currentKey);
+            return next;
+          });
+        }
         setQuote((previous) => ({
           request,
-          result: { error },
+          result: { error: timedOut ? new Error("试算请求超时，请重新试算。") : error },
           lastSubtotal: previous?.lastSubtotal,
         }));
       },
     );
-    return () => controller.abort();
+    return () => {
+      globalThis.clearTimeout(timer);
+      controller.abort();
+    };
   }, [itemsKey, request]);
 
   const current = quote?.request === request ? quote.result : undefined;
-  const issue = submitError?.request === request ? submitError.error : current?.error;
+  const issue = current?.error;
   const preview = issue ? undefined : current?.data;
   const addressPending = addresses.loading || addresses.refreshing;
   const addressError = addresses.error;
-  const waiting = Boolean(request && !current);
+  // 旧报价已被恢复流程主动失效时，不能因为 request 仍在就永远显示「正在试算」；
+  // 刷新失败后应立刻回到可解释的失败状态。
+  const waiting = Boolean(request && !current && !quoteRecoveryError && !addressError);
   const unapplied = draft.trim() !== code;
-  const displayQuote = !addressPending && !addressError && !unapplied ? preview : undefined;
+  const displayQuote =
+    !pending && !addressPending && !addressError && !unapplied && !quoteRecovery
+      ? preview
+      : undefined;
   const subtotal =
     quote?.lastSubtotal && quote.lastSubtotal.itemsKey === itemsKey
       ? quote.lastSubtotal.cents
       : undefined;
   const issueCode = issue instanceof ApiError ? issue.code : undefined;
+  const selectedCoupon = coupons.find(
+    (coupon) => coupon.code.toLowerCase() === code.toLowerCase(),
+  );
+  const quoteBusy = Boolean((request && waiting) || addressPending || quoteRecovery);
+  const locked =
+    placing || confirming || quoteRecovery || Boolean(pending) || needsNewSubmission;
   const ready = Boolean(
-    displayQuote && !placing && !addingAddress && !unapplied && !addressPending && !addressError,
+    displayQuote &&
+      !locked &&
+      !addingAddress &&
+      !unapplied &&
+      !addressPending &&
+      !addressError,
   );
 
-  const statusReason = addressError
+  const errorText = addressError
     ? `收货地址刷新失败：${addressError}`
-    : issue
-      ? message(issue)
-      : addressPending && waiting
-        ? "正在同步收货地址并试算…"
-        : addressPending
-          ? "正在同步收货地址…"
-          : waiting
-            ? "正在重新试算订单金额…"
-            : !addressId
-              ? "请先选择或新增收货地址。"
-              : unapplied
-                ? "请先点击「使用」或「清除」输入的优惠码。"
-                : undefined;
+    : quoteRecoveryError || (issue ? message(issue) : orderError?.message ?? "");
+
+  const statusReason = pending
+    ? undefined
+    : quoteRecovery
+    ? "正在重新核对地址、购物袋并试算…"
+    : addressPending && waiting
+      ? "正在同步收货地址并试算…"
+      : addressPending
+        ? "正在同步收货地址…"
+        : waiting
+          ? "正在重新试算订单金额…"
+          : !addressId
+            ? recoveryNote || "请先选择或新增收货地址。"
+            : unapplied
+              ? "请先点击「使用」或「清除」输入的优惠码。"
+              : undefined;
 
   function applyCode(value: string) {
+    const previous = code.toUpperCase();
     const next = value.trim();
     setDraft(next);
     setCode(next);
+    setOrderError(undefined);
+    setQuoteRecoveryError("");
+    setRecoveryNote("");
+    // 取消一张已被服务端拒绝的券后刷新可用券列表，避免已经耗尽/过期的券继续显示为「可用」。
+    if (!next && unavailableCoupons.has(previous)) couponResource.reload();
   }
 
-  function retryQuote() {
-    if (!isDirect && (issueCode === "CART_CHANGED" || issueCode === "STOCK_INSUFFICIENT")) {
-      cart.reload();
-    } else if (issueCode === "ADDRESS_NOT_FOUND") {
-      addresses.reload();
-    } else {
+  function chooseAddress(id: number) {
+    setAddressChoice(id);
+    setOrderError(undefined);
+    setQuoteRecoveryError("");
+    setRecoveryNote("");
+  }
+
+  async function retryQuote() {
+    if (recovering.current || placing || confirming || quoteRecovery || pending || needsNewSubmission) return;
+    recovering.current = true;
+    const plan =
+      addressError ||
+      issueCode === "ADDRESS_NOT_FOUND" ||
+      orderError?.code === "ADDRESS_NOT_FOUND"
+        ? "address"
+        : !isDirect &&
+            (issueCode === "CART_CHANGED" ||
+              issueCode === "STOCK_INSUFFICIENT" ||
+              orderError?.code === "CART_CHANGED" ||
+              orderError?.code === "STOCK_INSUFFICIENT")
+          ? "cart"
+          : "quote";
+    const quotedAddressId = request?.addressId ?? addressId;
+    setQuoteRecovery(true);
+    setQuoteRecoveryError("");
+    setRecoveryNote("");
+    setOrderError(undefined);
+    // 立即失效旧报价，避免旧错误、旧价格在恢复期间继续显示或开放提交。
+    setQuote(undefined);
+    quoteSeq.current++;
+    try {
+      if (plan === "address") {
+        const next = await withTimeout(
+          addresses.reload(),
+          QUOTE_TIMEOUT_MS,
+          "收货地址刷新超时，请重试。",
+        );
+        if (!next) throw new Error("收货地址刷新失败，请重试。");
+        if (quotedAddressId !== undefined && !next.some((item) => item.id === quotedAddressId)) {
+          setAddressChoice(null);
+          setRecoveryNote("原收货地址已不可用，请重新选择收货地址后再试算。");
+          return;
+        }
+      } else if (plan === "cart") {
+        const next = await withTimeout(
+          cart.reload(),
+          QUOTE_TIMEOUT_MS,
+          "购物袋刷新超时，请重试。",
+        );
+        if (!next) throw new Error("购物袋刷新失败，请重试。");
+      }
+      // 无论刷新结果是否与旧请求完全相同，都主动发起新的试算。
       revise((value) => value + 1);
+    } catch (error) {
+      setQuoteRecoveryError(message(error));
+    } finally {
+      recovering.current = false;
+      setQuoteRecovery(false);
+    }
+  }
+
+  async function postOrder(payload: OrderPayload, key: string) {
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => controller.abort(), ORDER_TIMEOUT_MS);
+    try {
+      return await api<{ orderNo: string; status: string }>("/orders", {
+        method: "POST",
+        json: orderBody(payload, key),
+        signal: controller.signal,
+      });
+    } finally {
+      globalThis.clearTimeout(timer);
     }
   }
 
   async function submit() {
-    if (!request || !ready || submitting.current) return;
+    if (!request || !ready || submitting.current || pending) return;
     submitting.current = true;
     setPlacing(true);
-    const payload =
+    setOrderError(undefined);
+    setQuoteRecoveryError("");
+    const payload: OrderPayload =
       request.kind === "direct"
         ? {
+            kind: "direct",
             skuId: request.skuId,
             quantity: request.quantity,
             addressId: request.addressId,
@@ -258,26 +538,127 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
             buyerRemark: remark.trim() || undefined,
           }
         : {
+            kind: "cart",
             cartItemIds: request.cartItemIds,
             addressId: request.addressId,
             couponCode: request.couponCode,
             buyerRemark: remark.trim() || undefined,
           };
-    let order: { orderNo: string };
+    const attempt: PendingSubmission = {
+      key: submissionKey,
+      userId: user?.id ?? 0,
+      payload,
+      createdAt: new Date().toISOString(),
+    };
+    // 在请求发出前持久化，页面刷新或浏览器崩溃后仍能找回同一标识与原提交参数。
+    writePendingSubmission(attempt);
     try {
-      order = await api<{ orderNo: string }>("/orders", {
-        method: "POST",
-        json: payload,
-      });
+      const order = await postOrder(payload, submissionKey);
+      if (active.current) {
+        clearPendingSubmission(submissionKey);
+        setPending(undefined);
+        setPendingError("");
+        if (payload.kind === "cart") await refreshCart();
+        navigate(`/orders/${order.orderNo}`, { replace: true });
+      }
     } catch (error) {
-      setSubmitError({ request, error });
+      if (isAmbiguousFailure(error)) {
+        const text = ambiguousFailureMessage(error);
+        const saved = { ...attempt, lastError: text };
+        writePendingSubmission(saved);
+        setPending(saved);
+        setPendingError(text);
+      } else {
+        clearPendingSubmission(submissionKey);
+        const code = error instanceof ApiError ? error.code : undefined;
+        setOrderError({ message: message(error), code });
+        if (code === "SUBMISSION_CONFLICT") {
+          setNeedsNewSubmission(true);
+        } else {
+          // 明确失败时服务端事务已经回滚；立即重新试算，让价格、优惠券与本单真实状态一致。
+          setQuote(undefined);
+          quoteSeq.current++;
+          revise((value) => value + 1);
+        }
+      }
+    } finally {
       submitting.current = false;
       setPlacing(false);
-      return;
     }
-    if (request.kind === "cart") await refreshCart();
-    if (active.current) navigate(`/orders/${order.orderNo}`, { replace: true });
   }
+
+  async function recoverSubmission() {
+    if (!pending || confirmingSubmission.current) return;
+    confirmingSubmission.current = true;
+    setConfirming(true);
+    setPendingError("");
+    try {
+      // 使用原标识与原参数重发：服务端先查找已完成的原请求，找不到才会真正创建。
+      const order = await postOrder(pending.payload, pending.key);
+      if (active.current) {
+        clearPendingSubmission(pending.key);
+        setPending(undefined);
+        setPendingError("");
+        if (pending.payload.kind === "cart") await refreshCart();
+        navigate(`/orders/${order.orderNo}`, { replace: true });
+      }
+    } catch (error) {
+      if (isAmbiguousFailure(error)) {
+        const text = ambiguousFailureMessage(error);
+        const saved = { ...pending, lastError: text };
+        writePendingSubmission(saved);
+        setPending(saved);
+        setPendingError(text);
+      } else {
+        clearPendingSubmission(pending.key);
+        setPending(undefined);
+        const code = error instanceof ApiError ? error.code : undefined;
+        setOrderError({ message: message(error), code });
+        if (code === "SUBMISSION_CONFLICT") {
+          setNeedsNewSubmission(true);
+        } else {
+          setQuote(undefined);
+          quoteSeq.current++;
+          revise((value) => value + 1);
+        }
+      }
+    } finally {
+      confirmingSubmission.current = false;
+      setConfirming(false);
+    }
+  }
+
+  function beginNewSubmission() {
+    if (pending) clearPendingSubmission(pending.key);
+    clearPendingSubmission(submissionKey);
+    setPending(undefined);
+    setPendingError("");
+    setOrderError(undefined);
+    setQuoteRecoveryError("");
+    setRecoveryNote("");
+    setNeedsNewSubmission(false);
+    setQuote(undefined);
+    quoteSeq.current++;
+    onNewSubmission();
+  }
+
+  const primaryAction = pending
+    ? () => void recoverSubmission()
+    : needsNewSubmission
+      ? beginNewSubmission
+      : () => void submit();
+  const primaryLabel = pending
+    ? confirming
+      ? "正在确认…"
+      : "确认提交结果"
+    : needsNewSubmission
+      ? "开始新的购买"
+      : placing
+        ? "正在提交…"
+        : quoteRecovery || waiting || addressPending
+          ? "正在试算…"
+          : "提交订单";
+  const primaryDisabled = pending ? confirming : needsNewSubmission ? false : !ready;
 
   if (!isDirect && (cart.loading || cart.error)) {
     return <ResourceState loading={cart.loading} error={cart.error} retry={cart.reload} />;
@@ -303,29 +684,67 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
     );
   }
 
-  const recoveryActions =
-    addressError || issue !== undefined ? (
-      <div className="lm-recovery-box">
-        <Feedback error={addressError ? `收货地址刷新失败：${addressError}` : message(issue)} />
-        <div className="lm-actions">
-          {addressError && (
-            <button className="lm-btn compact" type="button" onClick={addresses.reload}>
-              重新获取地址
-            </button>
-          )}
-          {Boolean(issue) && (
-            <button className="lm-btn compact" type="button" onClick={retryQuote}>
-              重新试算
-            </button>
-          )}
-          {issueCode === "COUPON_UNAVAILABLE" && (
-            <button className="lm-btn compact" type="button" onClick={() => applyCode("")}>
-              不使用优惠券
-            </button>
-          )}
-        </div>
+  const pendingBox = pending ? (
+    <div className="lm-pending-box" role="group" aria-label="订单提交结果待确认">
+      <strong>订单提交结果待确认</strong>
+      <p role="status" aria-live="polite">
+        {pendingError || "上次提交没有收到可确认的响应，请先确认这次提交是否已生成订单。"}
+      </p>
+      <p className="lm-muted">
+        确认时会沿用同一提交标识与原提交参数查找原订单；若原请求未到达服务端，则按原参数重新提交一次。
+      </p>
+      <div className="lm-actions">
+        <button
+          className="lm-btn primary compact"
+          type="button"
+          disabled={confirming}
+          onClick={() => void recoverSubmission()}
+        >
+          {confirming ? "正在确认…" : "确认提交结果"}
+        </button>
       </div>
-    ) : null;
+    </div>
+  ) : null;
+
+  const recoveryActions = pending ? (
+    pendingBox
+  ) : errorText || recoveryNote ? (
+    <div className="lm-recovery-box">
+      {errorText && <Feedback error={errorText} />}
+      {recoveryNote && (
+        <p className="lm-summary-note" role="status">
+          {recoveryNote}
+        </p>
+      )}
+      <div className="lm-actions">
+        {(addressError || issue || quoteRecoveryError || orderError) && !needsNewSubmission && (
+          <button
+            className="lm-btn compact"
+            type="button"
+            disabled={quoteRecovery || placing || confirming}
+            onClick={() => void retryQuote()}
+          >
+            {addressError ? "重新获取地址并试算" : "重新试算"}
+          </button>
+        )}
+        {needsNewSubmission && (
+          <button className="lm-btn primary compact" type="button" onClick={beginNewSubmission}>
+            开始新的购买
+          </button>
+        )}
+        {selectedCoupon && !needsNewSubmission && (
+          <button
+            className="lm-btn compact"
+            type="button"
+            disabled={locked}
+            onClick={() => applyCode("")}
+          >
+            不使用优惠券
+          </button>
+        )}
+      </div>
+    </div>
+  ) : null;
 
   return (
     <div className="lm-commerce-grid">
@@ -336,7 +755,7 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
             <button
               className="lm-btn compact"
               type="button"
-              disabled={placing || !addressList}
+              disabled={locked || !addressList}
               onClick={() => setAddingAddress(true)}
             >
               <Plus size={15} aria-hidden="true" /> 新增收货地址
@@ -358,7 +777,7 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
             <fieldset
               className="lm-addr-grid"
               aria-labelledby="checkout-address-heading"
-              disabled={placing}
+              disabled={locked}
             >
               {addressList.map((address) => (
                 <label className="lm-addr-option" key={address.id}>
@@ -366,7 +785,7 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
                     type="radio"
                     name="checkout-address"
                     checked={addressId === address.id}
-                    onChange={() => setAddressChoice(address.id)}
+                    onChange={() => chooseAddress(address.id)}
                   />
                   <span className="lm-addr-copy">
                     <span className="lm-addr-top">
@@ -398,6 +817,9 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
                   address,
                 ]);
                 setAddressChoice(address.id);
+                setOrderError(undefined);
+                setQuoteRecoveryError("");
+                setRecoveryNote("");
                 setAddingAddress(false);
                 addresses.reload();
               }}
@@ -415,14 +837,42 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
               {coupons.map((coupon) => {
                 const applying = code.toLowerCase() === coupon.code.toLowerCase();
                 const eligible = subtotal !== undefined && subtotal >= coupon.minOrderCents;
-                const saving = subtotal !== undefined && eligible ? couponSavingCents(subtotal, coupon) : 0;
+                const saving =
+                  subtotal !== undefined && eligible ? couponSavingCents(subtotal, coupon) : 0;
+                              const applied = Boolean(
+                  applying &&
+                    displayQuote &&
+                    displayQuote.couponCode?.toUpperCase() === coupon.code.toUpperCase(),
+                );
+                const unavailable = unavailableCoupons.has(coupon.code.toUpperCase());
+                const stateText = applying
+                  ? pending
+                    ? "待确认 · 请先确认这次提交"
+                    : quoteBusy
+                      ? "正在核算本单减免…"
+                      : applied && displayQuote
+                        ? `已使用 · 本单实减 ${money(displayQuote.couponDiscountCents)}`
+                        : issueCode === "COUPON_MIN_ORDER"
+                        ? "未抵扣 · 还未达到使用门槛"
+                        : errorText
+                          ? "未抵扣 · 本单试算未完成"
+                          : displayQuote
+                            ? "未抵扣 · 本单未使用该券"
+                            : "未抵扣 · 请先补全收货地址"
+                  : unavailable
+                    ? "当前不可用 · 额度或有效期已变化"
+                    : eligible && subtotal !== undefined
+                      ? `可用 · 预计减 ${money(saving)}`
+                      : subtotal === undefined
+                        ? "试算后核对门槛"
+                        : `还差 ${money(coupon.minOrderCents - subtotal)}`;
                 return (
                   <li key={coupon.code}>
                     <button
                       className="lm-checkout-coupon"
                       type="button"
                       aria-pressed={applying}
-                      disabled={placing || (!applying && !eligible)}
+                      disabled={locked || (!applying && (!eligible || unavailable))}
                       onClick={() => applyCode(applying ? "" : coupon.code)}
                     >
                       <strong>
@@ -439,15 +889,7 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
                         {coupon.minOrderCents ? `满 ${money(coupon.minOrderCents)} 可用` : "无金额门槛"} ·
                         有效至 {date(coupon.endsAt)}
                       </small>
-                      <small className="lm-coupon-state">
-                        {applying
-                          ? `已选用 · 本单减 ${money(saving)} · 点击取消`
-                          : eligible
-                            ? `可用 · 本单减 ${money(saving)}`
-                            : subtotal === undefined
-                              ? "试算后核对门槛"
-                              : `还差 ${money(coupon.minOrderCents - subtotal)}`}
-                      </small>
+                      <small className="lm-coupon-state">{stateText}</small>
                     </button>
                   </li>
                 );
@@ -459,7 +901,7 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
             className="lm-code-form"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!placing && unapplied && draft.trim()) applyCode(draft);
+              if (!locked && unapplied && draft.trim()) applyCode(draft);
             }}
           >
             <label className="lm-field">
@@ -469,13 +911,13 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
                 onChange={(event) => setDraft(event.target.value)}
                 maxLength={40}
                 placeholder="输入优惠码，如 WELCOME20"
-                disabled={placing}
+                disabled={locked}
               />
             </label>
             <button
               className="lm-btn"
               type="submit"
-              disabled={placing || !unapplied || !draft.trim()}
+              disabled={locked || !unapplied || !draft.trim()}
             >
               使用
             </button>
@@ -483,7 +925,7 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
               <button
                 className="lm-btn"
                 type="button"
-                disabled={placing}
+                disabled={locked}
                 onClick={() => applyCode("")}
               >
                 清除
@@ -503,7 +945,7 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
                 maxLength={500}
                 rows={3}
                 placeholder="如有配送或商品说明，可在此填写"
-                disabled={placing}
+                disabled={locked}
               />
               <small className="lm-char-count">{number(remark.length)} / 500 字</small>
             </label>
@@ -513,7 +955,7 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
         <section
           className="lm-checkout-sec"
           aria-labelledby="checkout-products-heading"
-          aria-busy={waiting || addressPending}
+          aria-busy={waiting || addressPending || quoteRecovery}
         >
           <header className="lm-checkout-sec-head">
             <h2 id="checkout-products-heading">
@@ -554,7 +996,7 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
       <aside
         className="lm-summary-card"
         aria-labelledby="checkout-summary-heading"
-        aria-busy={waiting || addressPending || placing}
+        aria-busy={waiting || addressPending || quoteRecovery || placing || confirming}
       >
         <h2 id="checkout-summary-heading">费用明细</h2>
         <dl className="lm-cost-list">
@@ -564,7 +1006,17 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
           </div>
           <div>
             <dt>优惠券减免</dt>
-            <dd>{displayQuote ? money(-displayQuote.couponDiscountCents || 0) : "—"}</dd>
+            <dd>
+              {displayQuote
+                ? money(-displayQuote.couponDiscountCents || 0)
+                : pending && selectedCoupon
+                  ? "待确认"
+                  : selectedCoupon && quoteBusy
+                    ? "核算中…"
+                    : selectedCoupon && errorText
+                      ? "未抵扣"
+                      : "—"}
+            </dd>
           </div>
           <div>
             <dt>
@@ -586,12 +1038,14 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
           <div className="lm-cost-total">
             <dt>实付金额</dt>
             <dd className="lm-price" aria-live="polite" aria-atomic="true">
-              {displayQuote ? (
+              {pending ? (
+                "待确认"
+              ) : displayQuote ? (
                 <>
                   <span className="lm-sr-only">实付金额 </span>
                   {money(displayQuote.payableAmountCents)}
                 </>
-              ) : waiting || addressPending ? (
+              ) : waiting || addressPending || quoteRecovery ? (
                 "试算中…"
               ) : (
                 "—"
@@ -605,13 +1059,13 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
         <button
           className="lm-btn primary lm-btn-full lm-summary-submit"
           type="button"
-          disabled={!ready}
-          onClick={() => void submit()}
+          disabled={primaryDisabled}
+          onClick={primaryAction}
         >
-          {placing ? "正在提交…" : "提交订单"}
+          {primaryLabel}
         </button>
 
-        {!placing && !addressError && !issue && statusReason && (
+        {!placing && !errorText && statusReason && (
           <p className="lm-summary-note" role="status">
             {statusReason}
           </p>
@@ -629,44 +1083,56 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
             onClick={() => setShowBreakdown((open) => !open)}
           >
             <span>
-              {addressError || issue
-                ? "试算未完成"
-                : addressPending || waiting
-                  ? "试算中"
-                  : !addressId
-                    ? "缺收货地址"
-                    : unapplied
-                      ? "待确认优惠码"
-                      : "实付金额"}
+              {pending
+                ? "订单待确认"
+                : needsNewSubmission
+                  ? "需重新提交"
+                  : errorText
+                    ? "试算未完成"
+                    : quoteRecovery || addressPending || waiting
+                      ? "试算中"
+                      : !addressId
+                        ? "缺收货地址"
+                        : unapplied
+                          ? "待确认优惠码"
+                          : "实付金额"}
             </span>
             <strong className="lm-price" aria-live="polite" aria-atomic="true">
-              {displayQuote ? (
+              {pending ? (
+                "待确认"
+              ) : displayQuote ? (
                 <>
                   <span className="lm-sr-only">实付金额 </span>
                   {money(displayQuote.payableAmountCents)}
                 </>
-              ) : addressPending || waiting ? (
+              ) : quoteRecovery || addressPending || waiting ? (
                 "重新试算中…"
               ) : (
                 "—"
               )}
             </strong>
-            <small>{showBreakdown ? "收起明细" : "费用明细"}</small>
+            <small>
+              {displayQuote && displayQuote.couponDiscountCents > 0
+                ? `已减 ${money(displayQuote.couponDiscountCents)} · ${showBreakdown ? "收起明细" : "费用明细"}`
+                : showBreakdown
+                  ? "收起明细"
+                  : "费用明细"}
+            </small>
           </button>
           <button
             className="lm-btn primary lm-sticky-submit"
             type="button"
-            disabled={!ready}
-            onClick={() => void submit()}
+            disabled={primaryDisabled}
+            onClick={primaryAction}
           >
-            {placing ? "提交中…" : "提交订单"}
+            {primaryLabel}
           </button>
         </div>
 
-        {!showBreakdown && statusReason && (
+        {!showBreakdown && (statusReason || recoveryActions) && (
           <div
-            className={addressError || issue ? "lm-sticky-reason is-error" : "lm-sticky-reason"}
-            role={addressError || issue ? "alert" : "status"}
+            className={errorText || recoveryNote ? "lm-sticky-reason is-error" : "lm-sticky-reason"}
+            role={errorText || recoveryNote ? "alert" : "status"}
           >
             {recoveryActions || <p className="lm-sticky-reason-text">{statusReason}</p>}
           </div>
@@ -681,7 +1147,17 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
               </div>
               <div>
                 <dt>优惠券减免</dt>
-                <dd>{displayQuote ? money(-displayQuote.couponDiscountCents || 0) : "—"}</dd>
+                <dd>
+                  {displayQuote
+                    ? money(-displayQuote.couponDiscountCents || 0)
+                    : pending && selectedCoupon
+                      ? "待确认"
+                      : selectedCoupon && quoteBusy
+                        ? "核算中…"
+                        : selectedCoupon && errorText
+                          ? "未抵扣"
+                          : "—"}
+                </dd>
               </div>
               <div>
                 <dt>
@@ -700,7 +1176,7 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
               </div>
             </dl>
             {recoveryActions}
-            {!addressError && !issue && statusReason && (
+            {!errorText && statusReason && (
               <p className="lm-summary-note" role="status">
                 {statusReason}
               </p>
@@ -713,8 +1189,27 @@ function CheckoutContents({ mode }: { mode: CheckoutMode }) {
 }
 
 export function CheckoutPage() {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const { user } = useStore();
+  const rawSubmission = params.get("submission");
+  const validSubmission =
+    rawSubmission && SUBMISSION_PATTERN.test(rawSubmission) ? rawSubmission : undefined;
+  const [fallbackSubmission] = useState(() => newSubmissionKey());
+  const submissionKey = validSubmission ?? fallbackSubmission;
+
+  // 直接打开 /checkout 时补一个稳定标识；刷新页面会复用 URL 中的同一个值。
+  useEffect(() => {
+    if (validSubmission === submissionKey) return;
+    setParams(
+      (existing) => {
+        const next = new URLSearchParams(existing);
+        next.set("submission", submissionKey);
+        return next;
+      },
+      { replace: true },
+    );
+  }, [submissionKey, setParams, validSubmission]);
+
   const mode = useMemo<CheckoutMode | null>(() => {
     const hasItems = params.has("items");
     const hasSku = params.has("skuId") || params.has("quantity");
@@ -742,6 +1237,19 @@ export function CheckoutPage() {
         ? `direct:${mode.skuId}:${mode.quantity}`
         : `cart:${mode.requested?.join(",") ?? "all"}`;
 
+  function beginNewSubmission() {
+    if (validSubmission) clearPendingSubmission(validSubmission);
+    const next = newSubmissionKey();
+    setParams(
+      (existing) => {
+        const params = new URLSearchParams(existing);
+        params.set("submission", next);
+        return params;
+      },
+      { replace: true },
+    );
+  }
+
   return (
     <div className="lm-container lm-page lm-commerce lm-checkout-page">
       <Link className="lm-back-link" to="/cart">
@@ -760,7 +1268,12 @@ export function CheckoutPage() {
           </Link>
         </Empty>
       ) : (
-        <CheckoutContents key={`${user?.id}:${modeKey}`} mode={mode} />
+        <CheckoutContents
+          key={`${user?.id}:${modeKey}:${submissionKey}`}
+          mode={mode}
+          submissionKey={submissionKey}
+          onNewSubmission={beginNewSubmission}
+        />
       )}
     </div>
   );

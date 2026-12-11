@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Check, ChevronRight, Copy, ShoppingBag, Ticket } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router";
-import { api, query, useAction, useResource } from "../../lib/api";
+import { api, newSubmissionKey, query, useAction, useResource } from "../../lib/api";
 import { date, money, number } from "../../lib/format";
 import { FavoriteButton, useCopyCoupon } from "./ProductCard";
 import { useStore } from "./StoreContext";
@@ -148,7 +148,10 @@ function ProductView({ product }: { product: ProductDetail }) {
     if (!sku || !sku.stock) return;
     const targetQuantity = Math.max(1, Math.min(quantity, sku.stock, 999));
     if (immediate) {
-      const checkoutUrl = "/checkout" + query({ skuId: sku.id, quantity: targetQuantity });
+      // 每次明确点击「立即购买」都开启一次新的购买尝试，即使 SKU 与件数完全相同。
+      const checkoutUrl =
+        "/checkout" +
+        query({ skuId: sku.id, quantity: targetQuantity, submission: newSubmissionKey() });
       if (!user) {
         navigate("/login" + query({ redirect: checkoutUrl }));
         return;

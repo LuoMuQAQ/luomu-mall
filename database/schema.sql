@@ -163,6 +163,23 @@ CREATE TABLE IF NOT EXISTS lm_orders (
   CONSTRAINT fk_orders_coupon FOREIGN KEY (coupon_id) REFERENCES lm_coupons(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+-- 第三轮整改升级：已初始化的数据库重复执行 schema.sql / pnpm db:init 时，仅通过 IF NOT EXISTS
+-- 增量创建幂等下单表，不改动已有订单、购物袋与演示数据。历史订单没有提交标识记录，
+-- 仍按原订单号正常读取；只有此后带 submissionKey 的下单会写入本表。
+CREATE TABLE IF NOT EXISTS lm_order_submissions (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id BIGINT UNSIGNED NOT NULL,
+  submission_key VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  request_fingerprint CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  order_id BIGINT UNSIGNED NOT NULL,
+  order_no VARCHAR(40) NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_order_submissions_user_key (user_id, submission_key),
+  UNIQUE KEY uq_order_submissions_order (order_id),
+  CONSTRAINT fk_order_submissions_user FOREIGN KEY (user_id) REFERENCES lm_users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_order_submissions_order FOREIGN KEY (order_id) REFERENCES lm_orders(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 CREATE TABLE IF NOT EXISTS lm_order_items (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   order_id BIGINT UNSIGNED NOT NULL,

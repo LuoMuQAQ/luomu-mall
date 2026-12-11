@@ -23,7 +23,12 @@ export function parse<Schema extends z.ZodType>(schema: Schema, value: unknown):
 
 export const idParam = z.string().regex(/^[1-9][0-9]*$/).transform(Number).pipe(z.int().positive());
 export const positiveId = z.int().positive();
-export const orderNumber = z.string().regex(/^LM[A-Z0-9-]{1,38}$/i);
+// 订单号在校验后统一规范为大写，后续请求、数据库查询与身份比较都使用同一规范值。
+export const orderNumber = z
+  .string()
+  .trim()
+  .regex(/^LM[A-Z0-9-]{1,38}$/i)
+  .transform((value) => value.toUpperCase());
 export const pageQuery = z.object({
   page: idParam.default(1).refine((value) => value <= 1_000_000),
   pageSize: idParam.default(20).refine((value) => value <= 100),

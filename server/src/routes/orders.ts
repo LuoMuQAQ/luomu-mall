@@ -16,6 +16,9 @@ const commonCheckout = {
   addressId: positiveId,
   couponCode: z.string().trim().min(1).max(40).optional(),
   buyerRemark: z.string().trim().max(500).optional(),
+  // 稳定提交标识：同一次购买的首次提交、断网恢复与重发共用，新购买换新标识。
+  // 缺省时兼容旧客户端（不去重）；试算请求携带时忽略。
+  submissionKey: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9._-]+$/).optional(),
 };
 const cartCheckoutBody = z.object({
   ...commonCheckout,
@@ -43,7 +46,9 @@ ordersRouter.post("/preview", async (request, response) => {
   response.json(await previewOrder(requireUser(request).id, parse(checkoutBody, request.body)));
 });
 ordersRouter.post("/", async (request, response) => {
-  response.status(201).json(await createOrder(requireUser(request).id, parse(checkoutBody, request.body), requestActor(request)));
+  const order = await createOrder(requireUser(request).id, parse(checkoutBody, request.body), requestActor(request));
+  // 命中同一用户、同一提交标识的原请求时返回 200 与原订单；真正的首次下单仍返回 201。
+  response.status(order.idempotentReplay ? 200 : 201).json(order);
 });
 ordersRouter.get("/", async (request, response) => {
   response.json(await listOrders(parse(orderFilter, request.query), requireUser(request).id));

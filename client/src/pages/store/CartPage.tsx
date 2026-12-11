@@ -1,7 +1,7 @@
 import { ArrowRight, ShoppingBag, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router";
-import { api, message } from "../../lib/api";
+import { Link, useNavigate } from "react-router";
+import { api, message, newSubmissionKey } from "../../lib/api";
 import { money, number } from "../../lib/format";
 import { useStore } from "./StoreContext";
 import {
@@ -25,6 +25,7 @@ function patchItem(id: number, json: { quantity?: number; selected?: boolean }) 
 
 function CartContents() {
   const { coupons, refreshCart } = useStore();
+  const navigate = useNavigate();
   const [cart, setCart] = useState<Partial<CartResponse> & { error?: string }>();
   const [reading, setReading] = useState(0);
   const [pending, setPending] = useState(false);
@@ -283,9 +284,15 @@ function CartContents() {
               {pending ? "正在更新…" : "去结算"}
             </button>
           ) : (
-            <Link className="lm-btn primary lm-btn-full" to="/checkout">
+            <button
+              className="lm-btn primary lm-btn-full"
+              type="button"
+              onClick={() =>
+                navigate("/checkout" + "?submission=" + encodeURIComponent(newSubmissionKey()))
+              }
+            >
               去结算 <ArrowRight size={16} aria-hidden="true" />
-            </Link>
+            </button>
           )}
           {!selected.length && <p className="lm-summary-note">请勾选要结算的商品。</p>}
         </aside>

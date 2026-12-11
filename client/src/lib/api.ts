@@ -22,6 +22,18 @@ export function message(error: unknown): string {
   return error instanceof Error ? error.message : "请求失败，请稍后再试。";
 }
 
+/** 为一次用户明确发起的购买生成稳定提交标识，与试算刷新序号相互独立。 */
+export function newSubmissionKey(): string {
+  const cryptoObject = globalThis.crypto as Crypto | undefined;
+  if (cryptoObject && typeof cryptoObject.randomUUID === "function") return cryptoObject.randomUUID();
+  if (cryptoObject && typeof cryptoObject.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    cryptoObject.getRandomValues(bytes);
+    return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+}
+
 export async function api<T>(path: string, options: RequestInit & { json?: unknown } = {}): Promise<T> {
   const { json, ...init } = options;
   const headers = json === undefined ? init.headers : new Headers(init.headers);
@@ -73,7 +85,8 @@ export interface Resource<T> {
   refreshing: boolean;
   /** True when displayed data belongs to a prior query or precedes a failed reload. */
   stale: boolean;
-  reload: () => void;
+  /** 重新请求当前数据，并等待本次请求落定；成功时返回新数据，失败时返回 undefined。 */
+  reload: () => Promise<T | undefined>;
 }
 
 export function useResource<T>(path: string | null, options?: ResourceOptions): Resource<T> {
@@ -83,8 +96,28 @@ export function useResource<T>(path: string | null, options?: ResourceOptions): 
   const [lastData, setLastData] = useState<{ path: string; data: T }>();
   const [pendingKey, setPendingKey] = useState<string>();
   const requestSeq = useRef(0);
-  const reload = useCallback(() => {
-    setRevision((value) => value + 1);
+  const revisionRef = useRef(0);
+  const waitersRef = useRef(new Map<number, (data?: T) => void>());
+  const settleWaiter = useCallback((rev: number, data?: T) => {
+    const waiter = waitersRef.current.get(rev);
+    if (!waiter) return;
+    waitersRef.current.delete(rev);
+    waiter(data);
+  }, []);
+  const reload = useCallback((): Promise<T | undefined> => {
+    // A newer reload supersedes any promise still waiting on an older revision,
+    // so a double trigger cannot leave a caller waiting forever.
+    for (const [revisionKey, resolve] of waitersRef.current) {
+      waitersRef.current.delete(revisionKey);
+      resolve();
+    }
+    const next = revisionRef.current + 1;
+    revisionRef.current = next;
+    const promise = new Promise<T | undefined>((resolve) => {
+      waitersRef.current.set(next, resolve);
+    });
+    setRevision(next);
+    return promise;
   }, []);
 
   useEffect(() => {
@@ -93,6 +126,7 @@ export function useResource<T>(path: string | null, options?: ResourceOptions): 
       setState(undefined);
       setLastData(undefined);
       setPendingKey(undefined);
+      settleWaiter(revision);
       return;
     }
     const key = `${revision}:${path}`;
@@ -103,18 +137,23 @@ export function useResource<T>(path: string | null, options?: ResourceOptions): 
         if (controller.signal.aborted || requestSeq.current !== seq) return;
         setState({ key, path, data });
         setLastData({ path, data });
+        settleWaiter(revision, data);
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted || requestSeq.current !== seq) return;
         setState({ key, path, error: message(error) });
+        settleWaiter(revision);
       })
       .finally(() => {
         if (!controller.signal.aborted && requestSeq.current === seq) {
           setPendingKey((current) => (current === key ? undefined : current));
         }
       });
-    return () => controller.abort();
-  }, [path, revision]);
+    return () => {
+      controller.abort();
+      settleWaiter(revision);
+    };
+  }, [path, revision, settleWaiter]);
 
   if (!path) return { loading: false, refreshing: false, stale: false, reload };
   const currentKey = `${revision}:${path}`;

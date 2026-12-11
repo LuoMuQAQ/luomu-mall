@@ -2309,6 +2309,28 @@
   gap: 8px;
 }
 
+.lm-pending-box {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--lm-warning) 45%, var(--lm-line));
+  border-radius: var(--lm-radius-sm);
+  background: var(--lm-warning-soft);
+}
+
+.lm-pending-box strong {
+  color: var(--lm-warning);
+}
+
+.lm-pending-box p {
+  color: var(--lm-ink-secondary);
+  font-size: 12.5px;
+}
+
+.lm-pending-box .lm-muted {
+  color: var(--lm-muted);
+}
+
 /* Orders & Reviews */
 .lm-order-bar {
   display: flex;
