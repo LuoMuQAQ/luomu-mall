@@ -609,6 +609,8 @@ export function CatalogPage() {
   const detail = useResource<Product>(editId !== undefined ? "/admin/products/" + editId : null);
   const action = useAction();
   const [lateNotice, setLateNotice] = useState("");
+  // 晚到的失败必须使用错误样式，不能以成功提示呈现。
+  const [lateError, setLateError] = useState("");
   // 每次 edit 参数变化（含关闭、切换、浏览器前进后退）都生成新的编辑实例标识。
   const editEpoch = useRef(0);
   const editValue = useRef<string | null>(null);
@@ -620,6 +622,7 @@ export function CatalogPage() {
 
   function open(id: string | number) {
     setLateNotice("");
+    setLateError("");
     setParams((existing) => {
       const next = new URLSearchParams(existing);
       next.set("edit", String(id));
@@ -628,6 +631,7 @@ export function CatalogPage() {
   }
   function close() {
     setLateNotice("");
+    setLateError("");
     setParams((existing) => {
       const next = new URLSearchParams(existing);
       next.delete("edit");
@@ -655,7 +659,7 @@ export function CatalogPage() {
           </button>
         }
       />
-      <Feedback error={action.error} notice={action.notice || lateNotice} />
+      <Feedback error={action.error || lateError} notice={action.notice || lateNotice} />
       <div className="adm-surface">
         <div className="adm-split-bar">
           <FilterForm
@@ -799,6 +803,7 @@ export function CatalogPage() {
                     if (fromInstance !== editEpoch.current) {
                       // 迟到结果只刷新列表，不关闭当前抽屉，也不重置当前草稿与焦点。
                       setLateNotice("商品已保存；当前编辑未关闭，草稿保持不变。");
+                      setLateError("");
                       list.reload();
                       return;
                     }
@@ -808,7 +813,8 @@ export function CatalogPage() {
                   }}
                   failed={(fromInstance, reason) => {
                     if (fromInstance !== editEpoch.current) {
-                      setLateNotice(`商品保存失败：${message(reason)}`);
+                      setLateNotice("");
+                      setLateError(`商品保存失败：${message(reason)}`);
                     }
                   }}
                 />
@@ -824,6 +830,8 @@ export function CategoriesPage() {
   const list = useResource<Category[]>("/admin/categories");
   const [edit, setEdit] = useState<Category | "new" | null>(null);
   const [lateNotice, setLateNotice] = useState("");
+  // 晚到的失败必须使用错误样式，不能以成功提示呈现。
+  const [lateError, setLateError] = useState("");
   const action = useAction();
   const drawer = useAction();
   const editorEpoch = useRef(0);
@@ -832,6 +840,7 @@ export function CategoriesPage() {
   function openEditor(value: Category | "new") {
     editorEpoch.current += 1;
     setLateNotice("");
+    setLateError("");
     setEdit(value);
   }
 
@@ -867,7 +876,7 @@ export function CategoriesPage() {
           </button>
         }
       />
-      <Feedback error={action.error} notice={action.notice || lateNotice} />
+      <Feedback error={action.error || lateError} notice={action.notice || lateNotice} />
       <Progress {...list} retry={list.reload}>
         {list.data && (
           <div className="adm-surface">
@@ -1162,12 +1171,15 @@ export function CouponsPage() {
   const list = useResource<Coupon[]>("/admin/coupons");
   const [edit, setEdit] = useState<Coupon | "new" | null>(null);
   const [lateNotice, setLateNotice] = useState("");
+  // 晚到的失败必须使用错误样式，不能以成功提示呈现。
+  const [lateError, setLateError] = useState("");
   const action = useAction();
   const editorEpoch = useRef(0);
 
   function openEditor(value: Coupon | "new") {
     editorEpoch.current += 1;
     setLateNotice("");
+    setLateError("");
     setEdit(value);
   }
 
@@ -1182,7 +1194,7 @@ export function CouponsPage() {
           </button>
         }
       />
-      <Feedback error={action.error} notice={action.notice || lateNotice} />
+      <Feedback error={action.error || lateError} notice={action.notice || lateNotice} />
       <Progress {...list} retry={list.reload}>
         {list.data && (
           <div className="adm-surface">
@@ -1242,6 +1254,7 @@ export function CouponsPage() {
             saved={(fromInstance) => {
               if (fromInstance !== editorEpoch.current) {
                 setLateNotice("优惠券已保存；当前编辑未关闭，草稿保持不变。");
+                setLateError("");
                 list.reload();
                 return;
               }
@@ -1250,7 +1263,8 @@ export function CouponsPage() {
             }}
             failed={(fromInstance, reason) => {
               if (fromInstance !== editorEpoch.current) {
-                setLateNotice(`优惠券保存失败：${message(reason)}`);
+                setLateNotice("");
+                setLateError(`优惠券保存失败：${message(reason)}`);
               }
             }}
           />

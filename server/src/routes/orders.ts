@@ -3,7 +3,7 @@ import type { Request } from "express";
 import { z } from "zod";
 import { requireAuth, requireUser } from "../middlewares/auth.ts";
 import { orderNumber, pageQuery, parse, positiveId } from "../middlewares/http.ts";
-import { createOrder, previewOrder } from "../services/checkout.service.ts";
+import { createOrder, getSubmissionStatus, previewOrder } from "../services/checkout.service.ts";
 import { orderStatuses } from "../services/order-events.ts";
 import { cancelOrder, confirmDelivery, getOrder, getOrderMessage, listOrders, payOrder } from "../services/order.service.ts";
 import { writeReview } from "./reviews.ts";
@@ -19,7 +19,12 @@ const commonCheckout = {
   // 稳定提交标识：同一次购买的首次提交、断网恢复与重发共用，新购买换新标识。
   // 缺省时兼容旧客户端（不去重）；试算请求携带时忽略。
   submissionKey: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9._-]+$/).optional(),
+  // 最近一次成功试算的服务端签名；缺省时兼容不发送凭据的旧客户端。
+  quoteToken: z.string().trim().min(1).max(4096).optional(),
 };
+const submissionKeyParam = z.object({
+  submissionKey: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
+});
 const cartCheckoutBody = z.object({
   ...commonCheckout,
   cartItemIds: z.array(positiveId).min(1).max(100).refine((ids) => new Set(ids).size === ids.length),
@@ -52,6 +57,11 @@ ordersRouter.post("/", async (request, response) => {
 });
 ordersRouter.get("/", async (request, response) => {
   response.json(await listOrders(parse(orderFilter, request.query), requireUser(request).id));
+});
+ordersRouter.get("/submissions/:submissionKey", async (request, response) => {
+  // 只读查询，必须在 /:orderNo 之前注册；未知标识与其他账户的标识返回同一形状。
+  response.json(await getSubmissionStatus(requireUser(request).id,
+    parse(submissionKeyParam, request.params).submissionKey));
 });
 ordersRouter.get("/:orderNo", async (request, response) => {
   response.json(await getOrder(parse(orderNumber, request.params.orderNo), requireUser(request).id));

@@ -1,9 +1,22 @@
 import { ArrowLeft, Plus } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, ApiError, message, newSubmissionKey, useResource } from "../../lib/api";
 import { date, memberDiscount, memberTier, money, number } from "../../lib/format";
 import { AddressForm } from "./AddressForm";
+import {
+  clearCheckoutBegin,
+  clearCheckoutResume,
+  clearPendingSubmission,
+  isCheckoutBegin,
+  markCheckoutBegin,
+  markCheckoutResume,
+  pendingOwners,
+  readPendingSubmission,
+  shouldResumeCheckout,
+  writePendingSubmission,
+} from "./checkoutStorage";
+import type { OrderPayload, PendingSubmission, SubmissionSnapshot } from "./checkoutStorage";
 import { useStore } from "./StoreContext";
 import { couponValue, Empty, Feedback, ProductImage, ResourceState } from "./StoreUI";
 import type { Address, CartItem, Coupon, MemberTier } from "./types";
@@ -16,31 +29,6 @@ type QuoteRequest =
   | { kind: "cart"; cartItemIds: number[]; addressId: number; couponCode?: string }
   | { kind: "direct"; skuId: number; quantity: number; addressId: number; couponCode?: string };
 
-type OrderPayload =
-  | {
-      kind: "cart";
-      cartItemIds: number[];
-      addressId: number;
-      couponCode?: string;
-      buyerRemark?: string;
-    }
-  | {
-      kind: "direct";
-      skuId: number;
-      quantity: number;
-      addressId: number;
-      couponCode?: string;
-      buyerRemark?: string;
-    };
-
-interface PendingSubmission {
-  key: string;
-  userId: number;
-  payload: OrderPayload;
-  createdAt: string;
-  lastError?: string;
-}
-
 interface Quote {
   subtotalCents: number;
   couponDiscountCents: number;
@@ -49,11 +37,21 @@ interface Quote {
   payableAmountCents: number;
   memberTier: MemberTier;
   couponCode: string | null;
+  quoteToken?: string;
+  address: SubmissionSnapshot["address"];
   items: (Pick<CartItem, "productId" | "title" | "coverUrl" | "specSummary" | "priceCents" | "quantity"> & {
     cartItemId: number | null;
     skuId: number;
     subtotalCents: number;
   })[];
+}
+
+interface SubmissionLookup {
+  found: boolean;
+  orderNo?: string;
+  status?: string;
+  createdAt?: string;
+  expiresAt?: string;
 }
 
 type QuoteResult = { data: Quote; error?: never } | { data?: never; error: unknown };
@@ -63,10 +61,16 @@ interface QuoteState {
   lastSubtotal?: { itemsKey: string; cents: number };
 }
 
+type LookupState =
+  | { status: "idle" }
+  | { status: "checking" }
+  | { status: "missing"; checkedAt: string }
+  | { status: "error"; text: string; auth: boolean };
+
 const SUBMISSION_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
-const SUBMISSION_PREFIX = "luomu.checkout.submission.";
 const QUOTE_TIMEOUT_MS = 15_000;
 const ORDER_TIMEOUT_MS = 20_000;
+const LOOKUP_TIMEOUT_MS = 15_000;
 
 function parsePositiveInt(raw: string | null, max = Number.MAX_SAFE_INTEGER): number | null {
   if (!raw || !/^[1-9]\d*$/.test(raw)) return null;
@@ -97,59 +101,6 @@ function couponSavingCents(subtotalCents: number, coupon: Coupon): number {
   return Math.min(raw, coupon.maxDiscountCents ?? subtotalCents, subtotalCents);
 }
 
-function storage(): Storage | undefined {
-  try {
-    return typeof window === "undefined" ? undefined : window.sessionStorage;
-  } catch {
-    return undefined;
-  }
-}
-
-function readPendingSubmission(key: string, userId: number): PendingSubmission | undefined {
-  const box = storage();
-  if (!box) return undefined;
-  try {
-    const raw = box.getItem(SUBMISSION_PREFIX + key);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as Partial<PendingSubmission>;
-    const payload = parsed.payload;
-    const validPayload =
-      payload &&
-      typeof payload === "object" &&
-      payload.kind === "cart"
-        ? Array.isArray(payload.cartItemIds) && Number.isSafeInteger(payload.addressId)
-        : payload &&
-            typeof payload === "object" &&
-            payload.kind === "direct" &&
-            Number.isSafeInteger(payload.skuId) &&
-            Number.isSafeInteger(payload.quantity) &&
-            Number.isSafeInteger(payload.addressId);
-    if (parsed.key !== key || parsed.userId !== userId || !validPayload) {
-      box.removeItem(SUBMISSION_PREFIX + key);
-      return undefined;
-    }
-    return parsed as PendingSubmission;
-  } catch {
-    return undefined;
-  }
-}
-
-function writePendingSubmission(value: PendingSubmission) {
-  try {
-    storage()?.setItem(SUBMISSION_PREFIX + value.key, JSON.stringify(value));
-  } catch {
-    /* 浏览器禁用存储时，提交标识仍由 URL 保持；只是无法跨刷新恢复原参数。 */
-  }
-}
-
-function clearPendingSubmission(key: string) {
-  try {
-    storage()?.removeItem(SUBMISSION_PREFIX + key);
-  } catch {
-    /* 忽略存储异常。 */
-  }
-}
-
 function withTimeout<T>(promise: Promise<T>, milliseconds: number, text: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = globalThis.setTimeout(() => reject(new Error(text)), milliseconds);
@@ -166,53 +117,174 @@ function withTimeout<T>(promise: Promise<T>, milliseconds: number, text: string)
   });
 }
 
-/** 无法确定服务端是否已提交的失败：网络中断、超时、5xx。明确的 4xx 业务错误不在此列。 */
+/** 无法确定服务端是否已提交的失败：网络中断、超时、5xx 与登录失效。明确的 4xx 业务错误不在此列。 */
 function isAmbiguousFailure(error: unknown): boolean {
-  if (error instanceof ApiError) return error.status >= 500 || error.status === 408 || error.status === 425;
+  if (error instanceof ApiError) {
+    return error.status >= 500 || error.status === 401 || error.status === 408 || error.status === 425;
+  }
   return true;
 }
 
 function ambiguousFailureMessage(error: unknown): string {
-  if (error instanceof ApiError) return `${error.message} 未能确认订单是否已创建。`;
+  if (error instanceof ApiError) {
+    if (error.status === 401) {
+      return "登录状态已失效，订单提交结果尚未确认。请重新登录后继续查询。";
+    }
+    return `${error.message} 未能确认订单是否已创建。`;
+  }
   if (error instanceof DOMException && error.name === "AbortError") {
     return "订单请求超时，未能确认订单是否已创建。";
   }
   return "网络连接中断，未能确认订单是否已创建。";
 }
 
-function orderBody(payload: OrderPayload, submissionKey: string) {
+function orderBody(payload: OrderPayload, submissionKey: string, quoteToken?: string) {
   const common = {
     addressId: payload.addressId,
     couponCode: payload.couponCode,
     buyerRemark: payload.buyerRemark,
     submissionKey,
+    ...(quoteToken ? { quoteToken } : {}),
   };
   return payload.kind === "cart"
     ? { ...common, cartItemIds: payload.cartItemIds }
     : { ...common, skuId: payload.skuId, quantity: payload.quantity };
 }
 
+function snapshotFromQuote(quote: Quote): SubmissionSnapshot {
+  return {
+    items: quote.items.map((item) => ({
+      title: item.title,
+      specSummary: item.specSummary,
+      quantity: item.quantity,
+      priceCents: item.priceCents,
+      subtotalCents: item.subtotalCents,
+    })),
+    address: quote.address,
+    couponCode: quote.couponCode,
+    subtotalCents: quote.subtotalCents,
+    couponDiscountCents: quote.couponDiscountCents,
+    memberDiscountCents: quote.memberDiscountCents,
+    shippingFeeCents: quote.shippingFeeCents,
+    payableAmountCents: quote.payableAmountCents,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+function SubmissionSummary({ pending }: { pending: PendingSubmission }) {
+  const snapshot = pending.snapshot;
+  if (!snapshot) {
+    return (
+      <div className="lm-recovery-summary">
+        <p className="lm-muted">
+          这次提交没有保存商品名称、地址正文或金额快照，只能展示当时提交的标识信息。
+          为避免把当前购物袋或默认地址误当成原购买内容，这里不读取当前页面数据。
+        </p>
+        <dl>
+          <div>
+            <dt>购买方式</dt>
+            <dd>
+              {pending.payload.kind === "direct"
+                ? `立即购买 SKU ${pending.payload.skuId} × ${pending.payload.quantity}`
+                : `购物袋条目 ${pending.payload.cartItemIds.join("、")}`}
+            </dd>
+          </div>
+          <div>
+            <dt>原收货地址编号</dt>
+            <dd>{pending.payload.addressId}</dd>
+          </div>
+          <div>
+            <dt>原优惠码</dt>
+            <dd>{pending.payload.couponCode || "未使用"}</dd>
+          </div>
+          {pending.payload.buyerRemark && (
+            <div>
+              <dt>买家备注</dt>
+              <dd>{pending.payload.buyerRemark}</dd>
+            </div>
+          )}
+        </dl>
+      </div>
+    );
+  }
+  return (
+    <div className="lm-recovery-summary">
+      <ul className="lm-recovery-items">
+        {snapshot.items.map((item, index) => (
+          <li key={`${item.title}-${index}`}>
+            <span>
+              <strong>{item.title}</strong>
+              <small>
+                {item.specSummary} · {money(item.priceCents)} × {number(item.quantity)}
+              </small>
+            </span>
+            <strong>{money(item.subtotalCents)}</strong>
+          </li>
+        ))}
+      </ul>
+      <dl>
+        <div>
+          <dt>收货地址</dt>
+          <dd>
+            {snapshot.address.recipientName} · {snapshot.address.phone}
+            <br />
+            {snapshot.address.province} {snapshot.address.city} {snapshot.address.district}{" "}
+            {snapshot.address.detail}
+          </dd>
+        </div>
+        <div>
+          <dt>优惠</dt>
+          <dd>
+            {snapshot.couponCode ? `优惠码 ${snapshot.couponCode}` : "未使用优惠码"}
+            {snapshot.couponDiscountCents > 0
+              ? ` · 券减 ${money(snapshot.couponDiscountCents)}`
+              : ""}
+            {snapshot.memberDiscountCents > 0
+              ? ` · 会员减 ${money(snapshot.memberDiscountCents)}`
+              : ""}
+          </dd>
+        </div>
+        <div>
+          <dt>原提交金额</dt>
+          <dd>
+            商品 {money(snapshot.subtotalCents)} · 实付 {money(snapshot.payableAmountCents)}
+          </dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
 function CheckoutContents({
   mode,
   submissionKey,
-  onNewSubmission,
+  resume,
+  onAmbiguous,
+  onConflict,
+  onConfirmed,
 }: {
   mode: CheckoutMode;
   submissionKey: string;
-  onNewSubmission: () => void;
+  resume?: PendingSubmission;
+  onAmbiguous: (attempt: PendingSubmission, reason: "ambiguous" | "auth") => void;
+  onConflict: (attempt: PendingSubmission) => void;
+  onConfirmed: (orderNo: string) => void;
 }) {
   const { coupons, couponResource, refreshCart, user } = useStore();
-  const navigate = useNavigate();
+  const userId = user!.id;
   const isDirect = mode.kind === "direct";
   const cart = useResource<{ items: CartItem[] }>(isDirect ? null : "/cart");
   const addresses = useResource<Address[]>("/addresses", { keepPreviousData: true });
-  const [addressChoice, setAddressChoice] = useState<number | null | undefined>();
+  const resumePayload = resume?.payload;
+  const [addressChoice, setAddressChoice] = useState<number | null | undefined>(
+    resumePayload?.addressId,
+  );
   const [pendingAddresses, setPendingAddresses] = useState<Address[]>([]);
   const [addingAddress, setAddingAddress] = useState(false);
   const [showBreakdown, setShowBreakdown] = useState(false);
-  const [code, setCode] = useState("");
-  const [draft, setDraft] = useState("");
-  const [remark, setRemark] = useState("");
+  const [code, setCode] = useState(resumePayload?.couponCode ?? "");
+  const [draft, setDraft] = useState(resumePayload?.couponCode ?? "");
+  const [remark, setRemark] = useState(resumePayload?.buyerRemark ?? "");
   const [quote, setQuote] = useState<QuoteState>();
   const [revision, revise] = useState(0);
   const [placing, setPlacing] = useState(false);
@@ -220,18 +292,12 @@ function CheckoutContents({
   const [quoteRecoveryError, setQuoteRecoveryError] = useState("");
   const [recoveryNote, setRecoveryNote] = useState("");
   const [orderError, setOrderError] = useState<{ message: string; code?: string }>();
-  const [needsNewSubmission, setNeedsNewSubmission] = useState(false);
   const [unavailableCoupons, setUnavailableCoupons] = useState<ReadonlySet<string>>(() => new Set());
-  const [pending, setPending] = useState<PendingSubmission | undefined>(() =>
-    user ? readPendingSubmission(submissionKey, user.id) : undefined,
-  );
-  const [pendingError, setPendingError] = useState(() => pending?.lastError ?? "");
-  const [confirming, setConfirming] = useState(false);
   const submitting = useRef(false);
   const recovering = useRef(false);
-  const confirmingSubmission = useRef(false);
   const active = useRef(false);
   const quoteSeq = useRef(0);
+  const checkedResumeAddress = useRef(false);
 
   useEffect(() => {
     active.current = true;
@@ -282,6 +348,26 @@ function CheckoutContents({
     ];
   }, [addresses.data, pendingAddresses]);
 
+  // 继续一次未确认提交时，必须尝试使用原地址；原地址被删除时明确要求重选，
+  // 不能静默回退到当前默认地址。
+  useEffect(() => {
+    if (
+      checkedResumeAddress.current ||
+      !resumePayload ||
+      addresses.loading ||
+      addresses.refreshing ||
+      addresses.error ||
+      !addressList
+    ) {
+      return;
+    }
+    checkedResumeAddress.current = true;
+    if (!addressList.some((address) => address.id === resumePayload.addressId)) {
+      setAddressChoice(null);
+      setRecoveryNote("原收货地址已不可用，请重新选择收货地址后再试算。");
+    }
+  }, [addressList, addresses.error, addresses.loading, addresses.refreshing, resumePayload]);
+
   // addressChoice === null 表示恢复后发现原地址已不可用，必须由用户重新选择，不能静默回退到其他地址。
   const selectedAddress =
     addressChoice === null
@@ -299,7 +385,7 @@ function CheckoutContents({
     }
     if (!cartItemIds?.length || cartItemIds.length > 100) return null;
     return { kind: "cart", cartItemIds, ...common };
-  // revision 与业务字段分开：即使地址、SKU、件数或 items 完全没变，也能强制发出新试算。
+    // revision 与业务字段分开：即使地址、SKU、件数或 items 完全没变，也能强制发出新试算。
   }, [addressId, cartItemIds, code, itemsKey, mode, revision]);
 
   useEffect(() => {
@@ -391,9 +477,7 @@ function CheckoutContents({
   const waiting = Boolean(request && !current && !quoteRecoveryError && !addressError);
   const unapplied = draft.trim() !== code;
   const displayQuote =
-    !pending && !addressPending && !addressError && !unapplied && !quoteRecovery
-      ? preview
-      : undefined;
+    !addressPending && !addressError && !unapplied && !quoteRecovery ? preview : undefined;
   const subtotal =
     quote?.lastSubtotal && quote.lastSubtotal.itemsKey === itemsKey
       ? quote.lastSubtotal.cents
@@ -403,8 +487,7 @@ function CheckoutContents({
     (coupon) => coupon.code.toLowerCase() === code.toLowerCase(),
   );
   const quoteBusy = Boolean((request && waiting) || addressPending || quoteRecovery);
-  const locked =
-    placing || confirming || quoteRecovery || Boolean(pending) || needsNewSubmission;
+  const locked = placing || quoteRecovery;
   const ready = Boolean(
     displayQuote &&
       !locked &&
@@ -418,9 +501,7 @@ function CheckoutContents({
     ? `收货地址刷新失败：${addressError}`
     : quoteRecoveryError || (issue ? message(issue) : orderError?.message ?? "");
 
-  const statusReason = pending
-    ? undefined
-    : quoteRecovery
+  const statusReason = quoteRecovery
     ? "正在重新核对地址、购物袋并试算…"
     : addressPending && waiting
       ? "正在同步收货地址并试算…"
@@ -454,7 +535,7 @@ function CheckoutContents({
   }
 
   async function retryQuote() {
-    if (recovering.current || placing || confirming || quoteRecovery || pending || needsNewSubmission) return;
+    if (recovering.current || placing || quoteRecovery) return;
     recovering.current = true;
     const plan =
       addressError ||
@@ -507,13 +588,13 @@ function CheckoutContents({
     }
   }
 
-  async function postOrder(payload: OrderPayload, key: string) {
+  async function postOrder(payload: OrderPayload, key: string, quoteToken?: string) {
     const controller = new AbortController();
     const timer = globalThis.setTimeout(() => controller.abort(), ORDER_TIMEOUT_MS);
     try {
       return await api<{ orderNo: string; status: string }>("/orders", {
         method: "POST",
-        json: orderBody(payload, key),
+        json: orderBody(payload, key, quoteToken),
         signal: controller.signal,
       });
     } finally {
@@ -522,7 +603,7 @@ function CheckoutContents({
   }
 
   async function submit() {
-    if (!request || !ready || submitting.current || pending) return;
+    if (!request || !ready || submitting.current || !displayQuote) return;
     submitting.current = true;
     setPlacing(true);
     setOrderError(undefined);
@@ -546,119 +627,65 @@ function CheckoutContents({
           };
     const attempt: PendingSubmission = {
       key: submissionKey,
-      userId: user?.id ?? 0,
+      userId,
       payload,
       createdAt: new Date().toISOString(),
+      snapshot: snapshotFromQuote(displayQuote),
     };
-    // 在请求发出前持久化，页面刷新或浏览器崩溃后仍能找回同一标识与原提交参数。
+    // 在请求发出前持久化，页面刷新、登录回跳或浏览器崩溃后仍能找回同一标识与原提交参数。
     writePendingSubmission(attempt);
     try {
-      const order = await postOrder(payload, submissionKey);
+      const order = await postOrder(payload, submissionKey, displayQuote.quoteToken);
       if (active.current) {
-        clearPendingSubmission(submissionKey);
-        setPending(undefined);
-        setPendingError("");
-        if (payload.kind === "cart") await refreshCart();
-        navigate(`/orders/${order.orderNo}`, { replace: true });
+        clearPendingSubmission(submissionKey, userId);
+        clearCheckoutBegin(submissionKey);
+        clearCheckoutResume(submissionKey, userId);
+        onConfirmed(order.orderNo);
       }
     } catch (error) {
       if (isAmbiguousFailure(error)) {
         const text = ambiguousFailureMessage(error);
         const saved = { ...attempt, lastError: text };
         writePendingSubmission(saved);
-        setPending(saved);
-        setPendingError(text);
-      } else {
-        clearPendingSubmission(submissionKey);
-        const code = error instanceof ApiError ? error.code : undefined;
-        setOrderError({ message: message(error), code });
-        if (code === "SUBMISSION_CONFLICT") {
-          setNeedsNewSubmission(true);
-        } else {
-          // 明确失败时服务端事务已经回滚；立即重新试算，让价格、优惠券与本单真实状态一致。
-          setQuote(undefined);
-          quoteSeq.current++;
-          revise((value) => value + 1);
+        if (error instanceof ApiError && error.status === 401) {
+          markCheckoutResume(submissionKey, userId);
         }
+        if (active.current) {
+          onAmbiguous(saved, error instanceof ApiError && error.status === 401 ? "auth" : "ambiguous");
+        }
+      } else {
+        const code = error instanceof ApiError ? error.code : undefined;
+        if (code === "SUBMISSION_CONFLICT") {
+          // 同标识已有原订单（或原请求正在补交）：保持标识，交给只读查询去打开它。
+          if (active.current) onConflict(attempt);
+          return;
+        }
+        // 明确失败时服务端事务已经回滚；清除本次尝试，并立即重新试算最新价格/优惠。
+        clearPendingSubmission(submissionKey, userId);
+        setOrderError({ message: message(error), code });
+        // 报价变化可能来自购物袋件数或地址正文：同步刷新展示数据，避免金额已更新
+        // 但地址/件数仍停留在旧值。
+        if (code === "QUOTE_CHANGED") {
+          void addresses.reload();
+          if (!isDirect) void cart.reload();
+        }
+        setQuote(undefined);
+        quoteSeq.current++;
+        revise((value) => value + 1);
       }
     } finally {
       submitting.current = false;
-      setPlacing(false);
+      if (active.current) setPlacing(false);
     }
   }
 
-  async function recoverSubmission() {
-    if (!pending || confirmingSubmission.current) return;
-    confirmingSubmission.current = true;
-    setConfirming(true);
-    setPendingError("");
-    try {
-      // 使用原标识与原参数重发：服务端先查找已完成的原请求，找不到才会真正创建。
-      const order = await postOrder(pending.payload, pending.key);
-      if (active.current) {
-        clearPendingSubmission(pending.key);
-        setPending(undefined);
-        setPendingError("");
-        if (pending.payload.kind === "cart") await refreshCart();
-        navigate(`/orders/${order.orderNo}`, { replace: true });
-      }
-    } catch (error) {
-      if (isAmbiguousFailure(error)) {
-        const text = ambiguousFailureMessage(error);
-        const saved = { ...pending, lastError: text };
-        writePendingSubmission(saved);
-        setPending(saved);
-        setPendingError(text);
-      } else {
-        clearPendingSubmission(pending.key);
-        setPending(undefined);
-        const code = error instanceof ApiError ? error.code : undefined;
-        setOrderError({ message: message(error), code });
-        if (code === "SUBMISSION_CONFLICT") {
-          setNeedsNewSubmission(true);
-        } else {
-          setQuote(undefined);
-          quoteSeq.current++;
-          revise((value) => value + 1);
-        }
-      }
-    } finally {
-      confirmingSubmission.current = false;
-      setConfirming(false);
-    }
-  }
-
-  function beginNewSubmission() {
-    if (pending) clearPendingSubmission(pending.key);
-    clearPendingSubmission(submissionKey);
-    setPending(undefined);
-    setPendingError("");
-    setOrderError(undefined);
-    setQuoteRecoveryError("");
-    setRecoveryNote("");
-    setNeedsNewSubmission(false);
-    setQuote(undefined);
-    quoteSeq.current++;
-    onNewSubmission();
-  }
-
-  const primaryAction = pending
-    ? () => void recoverSubmission()
-    : needsNewSubmission
-      ? beginNewSubmission
-      : () => void submit();
-  const primaryLabel = pending
-    ? confirming
-      ? "正在确认…"
-      : "确认提交结果"
-    : needsNewSubmission
-      ? "开始新的购买"
-      : placing
-        ? "正在提交…"
-        : quoteRecovery || waiting || addressPending
-          ? "正在试算…"
-          : "提交订单";
-  const primaryDisabled = pending ? confirming : needsNewSubmission ? false : !ready;
+  const primaryAction = () => void submit();
+  const primaryLabel = placing
+    ? "正在提交…"
+    : quoteRecovery || waiting || addressPending
+      ? "正在试算…"
+      : "提交订单";
+  const primaryDisabled = !ready;
 
   if (!isDirect && (cart.loading || cart.error)) {
     return <ResourceState loading={cart.loading} error={cart.error} retry={cart.reload} />;
@@ -667,7 +694,11 @@ function CheckoutContents({
   if (!isDirect && (!cartItemIds || !cartItemIds.length || cartItemIds.length > 100)) {
     let title = "没有待结算的商品";
     let hint = "请回到购物车，勾选要购买的可购商品。";
-    if (cartItemIds === null) {
+    if (resume) {
+      title = "原购物袋商品已变化";
+      hint =
+        "原提交中的购物袋条目已移除、取消勾选或库存不足，无法自动按原范围恢复。请返回购物袋重新确认；原提交仍可通过订单恢复查询。";
+    } else if (cartItemIds === null) {
       title = "指定商品无法全部结算";
       hint = "结算链接中的商品可能已移除、取消勾选或库存不足，请回购物车重新确认。";
     } else if (cartItemIds && cartItemIds.length > 100) {
@@ -684,31 +715,7 @@ function CheckoutContents({
     );
   }
 
-  const pendingBox = pending ? (
-    <div className="lm-pending-box" role="group" aria-label="订单提交结果待确认">
-      <strong>订单提交结果待确认</strong>
-      <p role="status" aria-live="polite">
-        {pendingError || "上次提交没有收到可确认的响应，请先确认这次提交是否已生成订单。"}
-      </p>
-      <p className="lm-muted">
-        确认时会沿用同一提交标识与原提交参数查找原订单；若原请求未到达服务端，则按原参数重新提交一次。
-      </p>
-      <div className="lm-actions">
-        <button
-          className="lm-btn primary compact"
-          type="button"
-          disabled={confirming}
-          onClick={() => void recoverSubmission()}
-        >
-          {confirming ? "正在确认…" : "确认提交结果"}
-        </button>
-      </div>
-    </div>
-  ) : null;
-
-  const recoveryActions = pending ? (
-    pendingBox
-  ) : errorText || recoveryNote ? (
+  const recoveryActions = errorText || recoveryNote ? (
     <div className="lm-recovery-box">
       {errorText && <Feedback error={errorText} />}
       {recoveryNote && (
@@ -717,22 +724,17 @@ function CheckoutContents({
         </p>
       )}
       <div className="lm-actions">
-        {(addressError || issue || quoteRecoveryError || orderError) && !needsNewSubmission && (
+        {(addressError || issue || quoteRecoveryError || orderError) && (
           <button
             className="lm-btn compact"
             type="button"
-            disabled={quoteRecovery || placing || confirming}
+            disabled={quoteRecovery || placing}
             onClick={() => void retryQuote()}
           >
             {addressError ? "重新获取地址并试算" : "重新试算"}
           </button>
         )}
-        {needsNewSubmission && (
-          <button className="lm-btn primary compact" type="button" onClick={beginNewSubmission}>
-            开始新的购买
-          </button>
-        )}
-        {selectedCoupon && !needsNewSubmission && (
+        {code && (
           <button
             className="lm-btn compact"
             type="button"
@@ -749,6 +751,20 @@ function CheckoutContents({
   return (
     <div className="lm-commerce-grid">
       <div className="lm-checkout-main">
+        {resume && (
+          <section className="lm-resume-context" aria-labelledby="checkout-resume-heading">
+            <strong id="checkout-resume-heading">正在继续一次未确认的提交</strong>
+            <p>
+              提交标识保持不变。下面展示的商品、地址与金额来自刚刚刷新后的最新试算；
+              原提交信息只作只读对照，不会自动替代当前内容。
+            </p>
+            <details>
+              <summary>查看原提交记录（只读）</summary>
+              <SubmissionSummary pending={resume} />
+            </details>
+          </section>
+        )}
+
         <section className="lm-checkout-sec" aria-labelledby="checkout-address-heading">
           <header className="lm-checkout-sec-head">
             <h2 id="checkout-address-heading">收货地址</h2>
@@ -839,20 +855,18 @@ function CheckoutContents({
                 const eligible = subtotal !== undefined && subtotal >= coupon.minOrderCents;
                 const saving =
                   subtotal !== undefined && eligible ? couponSavingCents(subtotal, coupon) : 0;
-                              const applied = Boolean(
+                const applied = Boolean(
                   applying &&
                     displayQuote &&
                     displayQuote.couponCode?.toUpperCase() === coupon.code.toUpperCase(),
                 );
                 const unavailable = unavailableCoupons.has(coupon.code.toUpperCase());
                 const stateText = applying
-                  ? pending
-                    ? "待确认 · 请先确认这次提交"
-                    : quoteBusy
-                      ? "正在核算本单减免…"
-                      : applied && displayQuote
-                        ? `已使用 · 本单实减 ${money(displayQuote.couponDiscountCents)}`
-                        : issueCode === "COUPON_MIN_ORDER"
+                  ? quoteBusy
+                    ? "正在核算本单减免…"
+                    : applied && displayQuote
+                      ? `已使用 · 本单实减 ${money(displayQuote.couponDiscountCents)}`
+                      : issueCode === "COUPON_MIN_ORDER"
                         ? "未抵扣 · 还未达到使用门槛"
                         : errorText
                           ? "未抵扣 · 本单试算未完成"
@@ -996,7 +1010,7 @@ function CheckoutContents({
       <aside
         className="lm-summary-card"
         aria-labelledby="checkout-summary-heading"
-        aria-busy={waiting || addressPending || quoteRecovery || placing || confirming}
+        aria-busy={waiting || addressPending || quoteRecovery || placing}
       >
         <h2 id="checkout-summary-heading">费用明细</h2>
         <dl className="lm-cost-list">
@@ -1009,13 +1023,11 @@ function CheckoutContents({
             <dd>
               {displayQuote
                 ? money(-displayQuote.couponDiscountCents || 0)
-                : pending && selectedCoupon
-                  ? "待确认"
-                  : selectedCoupon && quoteBusy
-                    ? "核算中…"
-                    : selectedCoupon && errorText
-                      ? "未抵扣"
-                      : "—"}
+                : selectedCoupon && quoteBusy
+                  ? "核算中…"
+                  : selectedCoupon && errorText
+                    ? "未抵扣"
+                    : "—"}
             </dd>
           </div>
           <div>
@@ -1038,9 +1050,7 @@ function CheckoutContents({
           <div className="lm-cost-total">
             <dt>实付金额</dt>
             <dd className="lm-price" aria-live="polite" aria-atomic="true">
-              {pending ? (
-                "待确认"
-              ) : displayQuote ? (
+              {displayQuote ? (
                 <>
                   <span className="lm-sr-only">实付金额 </span>
                   {money(displayQuote.payableAmountCents)}
@@ -1083,24 +1093,18 @@ function CheckoutContents({
             onClick={() => setShowBreakdown((open) => !open)}
           >
             <span>
-              {pending
-                ? "订单待确认"
-                : needsNewSubmission
-                  ? "需重新提交"
-                  : errorText
-                    ? "试算未完成"
-                    : quoteRecovery || addressPending || waiting
-                      ? "试算中"
-                      : !addressId
-                        ? "缺收货地址"
-                        : unapplied
-                          ? "待确认优惠码"
-                          : "实付金额"}
+              {errorText
+                ? "试算未完成"
+                : quoteRecovery || addressPending || waiting
+                  ? "试算中"
+                  : !addressId
+                    ? "缺收货地址"
+                    : unapplied
+                      ? "待确认优惠码"
+                      : "实付金额"}
             </span>
             <strong className="lm-price" aria-live="polite" aria-atomic="true">
-              {pending ? (
-                "待确认"
-              ) : displayQuote ? (
+              {displayQuote ? (
                 <>
                   <span className="lm-sr-only">实付金额 </span>
                   {money(displayQuote.payableAmountCents)}
@@ -1150,13 +1154,11 @@ function CheckoutContents({
                 <dd>
                   {displayQuote
                     ? money(-displayQuote.couponDiscountCents || 0)
-                    : pending && selectedCoupon
-                      ? "待确认"
-                      : selectedCoupon && quoteBusy
-                        ? "核算中…"
-                        : selectedCoupon && errorText
-                          ? "未抵扣"
-                          : "—"}
+                    : selectedCoupon && quoteBusy
+                      ? "核算中…"
+                      : selectedCoupon && errorText
+                        ? "未抵扣"
+                        : "—"}
                 </dd>
               </div>
               <div>
@@ -1188,6 +1190,303 @@ function CheckoutContents({
   );
 }
 
+function CheckoutSession({
+  urlMode,
+  submissionKey,
+  newlyCreated,
+  onNewSubmission,
+}: {
+  urlMode: CheckoutMode | null;
+  submissionKey: string;
+  newlyCreated: boolean;
+  onNewSubmission: () => void;
+}) {
+  const { user, couponResource, refreshCart } = useStore();
+  const navigate = useNavigate();
+  const userId = user!.id;
+  const [initial] = useState(() => {
+    const owners = pendingOwners(submissionKey);
+    const own = readPendingSubmission(submissionKey, userId);
+    const fresh = newlyCreated || isCheckoutBegin(submissionKey, userId);
+    const resume = shouldResumeCheckout(submissionKey, userId);
+    const recovery = !newlyCreated && (Boolean(own) || owners.length > 0 || !fresh);
+    return {
+      owners,
+      own,
+      resume,
+      recovery,
+      autoQuery:
+        recovery &&
+        (!own || owners.some((owner) => owner !== userId) || resume),
+    };
+  });
+  const [pending, setPending] = useState<PendingSubmission | undefined>(initial.own);
+  const [stage, setStage] = useState<"recovery" | "checkout">(
+    initial.recovery ? "recovery" : "checkout",
+  );
+  const [lookup, setLookup] = useState<LookupState>(() =>
+    initial.autoQuery ? { status: "checking" } : { status: "idle" },
+  );
+  const active = useRef(true);
+  const lookupSeq = useRef(0);
+
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      lookupSeq.current++;
+    };
+  }, []);
+
+  const querySubmission = useCallback(async () => {
+    const seq = ++lookupSeq.current;
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => controller.abort(), LOOKUP_TIMEOUT_MS);
+    try {
+      const result = await api<SubmissionLookup>(
+        `/orders/submissions/${encodeURIComponent(submissionKey)}`,
+        { signal: controller.signal },
+      );
+      if (!active.current || lookupSeq.current !== seq) return;
+      clearCheckoutResume(submissionKey, userId);
+      if (result.found && result.orderNo) {
+        // 结果已确认：只清除当前账户的恢复记录，另一个账户的记录不受影响。
+        clearPendingSubmission(submissionKey, userId);
+        clearCheckoutBegin(submissionKey);
+        setPending(undefined);
+        navigate(`/orders/${result.orderNo}`, { replace: true });
+        // 购物袋数量刷新独立于跳转；即使刷新失败或很慢，订单详情仍会立即打开。
+        void refreshCart();
+        return;
+      }
+      setLookup({ status: "missing", checkedAt: new Date().toISOString() });
+    } catch (error) {
+      const unauthorized = error instanceof ApiError && error.status === 401;
+      // 401 只表示本次查询未授权，不代表原提交结果已确定。先写入续查标记，
+      // 即使 api() 触发的登出立即卸载了本实例，原账户登录后仍会自动续查一次。
+      if (unauthorized) markCheckoutResume(submissionKey, userId);
+      if (!active.current || lookupSeq.current !== seq) return;
+      if (unauthorized) {
+        setLookup({
+          status: "error",
+          text: "登录状态已失效，订单提交结果尚未确认。请重新登录后继续查询。",
+          auth: true,
+        });
+      } else {
+        setLookup({
+          status: "error",
+          text: controller.signal.aborted
+            ? "查询订单提交结果超时，请检查网络后重试。"
+            : `查询订单提交结果失败：${message(error)}`,
+          auth: false,
+        });
+      }
+    } finally {
+      globalThis.clearTimeout(timer);
+    }
+  }, [navigate, refreshCart, submissionKey, userId]);
+
+  useEffect(() => {
+    if (lookup.status === "checking") void querySubmission();
+  }, [lookup.status, querySubmission]);
+
+  const effectiveMode = useMemo<CheckoutMode | null>(() => {
+    if (pending?.payload.kind === "direct") {
+      return { kind: "direct", skuId: pending.payload.skuId, quantity: pending.payload.quantity };
+    }
+    if (pending?.payload.kind === "cart") {
+      return { kind: "cart", requested: pending.payload.cartItemIds };
+    }
+    return urlMode;
+  }, [pending, urlMode]);
+
+  const canContinue = Boolean(pending && effectiveMode);
+
+  function handleContinue() {
+    if (!pending || !effectiveMode) return;
+    clearCheckoutResume(submissionKey, userId);
+    setStage("checkout");
+    // 地址与购物袋由重新挂载的结算内容按最新服务端数据加载；优惠券列表在此主动刷新。
+    void couponResource.reload();
+  }
+
+  function handleEndRecovery() {
+    clearPendingSubmission(submissionKey, userId);
+    clearCheckoutBegin(submissionKey);
+    clearCheckoutResume(submissionKey, userId);
+    navigate("/cart");
+  }
+
+  function handleAmbiguous(attempt: PendingSubmission) {
+    setPending(attempt);
+    setLookup({ status: "idle" });
+    setStage("recovery");
+  }
+
+  function handleConflict(attempt: PendingSubmission) {
+    setPending(attempt);
+    setStage("recovery");
+    setLookup({ status: "checking" });
+  }
+
+  function handleConfirmed(orderNo: string) {
+    if (!active.current) return;
+    clearPendingSubmission(submissionKey, userId);
+    clearCheckoutBegin(submissionKey);
+    clearCheckoutResume(submissionKey, userId);
+    navigate(`/orders/${orderNo}`, { replace: true });
+    void refreshCart();
+  }
+
+  if (stage === "recovery") {
+    const title =
+      lookup.status === "checking"
+        ? "正在确认订单提交结果"
+        : lookup.status === "missing"
+          ? "暂未查到订单"
+          : lookup.status === "error"
+            ? "提交结果尚未确认"
+            : "订单提交结果待确认";
+    const queryLabel =
+      lookup.status === "missing"
+        ? "再次查询"
+        : lookup.status === "error"
+          ? "重新查询"
+          : "确认提交结果";
+    return (
+      <section className="lm-recovery-card" aria-labelledby="checkout-recovery-heading">
+        <header className="lm-recovery-head">
+          <p className="lm-eyebrow">订单恢复</p>
+          <h2 id="checkout-recovery-heading">{title}</h2>
+          <p className="lm-muted">
+            提交标识 <code>{submissionKey}</code>
+          </p>
+        </header>
+
+        {lookup.status === "checking" && (
+          <div className="lm-note-box" role="status" aria-live="polite">
+            正在向服务端只读查询这次提交是否已生成订单，不会重新下单或改动购物袋、库存与优惠券。
+          </div>
+        )}
+        {lookup.status === "idle" && (
+          <div className="lm-pending-box" role="group" aria-label="订单提交结果待确认">
+            <strong>{pending?.lastError || "上次提交没有收到可确认的响应。"}</strong>
+            <p>
+              点击确认只会查询同一提交标识是否已生成订单。找到就打开原订单；查不到时可以保留标识再次查询，
+              或明确选择继续购买并从最新购物袋、地址和优惠重新试算。
+            </p>
+          </div>
+        )}
+        {lookup.status === "error" && (
+          <Feedback
+            error={
+              lookup.text ||
+              "查询订单提交结果失败，请检查网络后重试。原提交标识与恢复信息已保留。"
+            }
+          />
+        )}
+        {lookup.status === "missing" && (
+          <div className="lm-note-box" role="status" aria-live="polite">
+            <strong>暂未查到订单</strong>
+            <p>
+              服务端暂时没有记录这次提交。若原请求仍在途中，可以稍后再次查询；订单一旦创建，
+              查询会打开它。继续购买不会重复提交原请求，但会先刷新商品、地址与优惠并生成新的试算结果。
+            </p>
+          </div>
+        )}
+
+        {pending ? (
+          <details className="lm-recovery-summary-box">
+            <summary>原提交记录（只读）</summary>
+            <SubmissionSummary pending={pending} />
+          </details>
+        ) : (
+          <p className="lm-note-box">
+            本账户没有保存这次提交的原商品、地址或优惠参数。
+            {initial.owners.some((owner) => owner !== userId)
+              ? " 这次提交标识的恢复信息属于另一个账户，本页面不会读取或清除它。"
+              : " 为避免把当前购物袋或默认地址误当成原购买内容，这里不会自动载入新报价。"}
+          </p>
+        )}
+
+        <div className="lm-actions lm-recovery-actions">
+          {lookup.status !== "checking" && (
+            <button
+              className="lm-btn primary"
+              type="button"
+              onClick={() => setLookup({ status: "checking" })}
+            >
+              {queryLabel}
+            </button>
+          )}
+          {canContinue && (
+            <button className="lm-btn" type="button" onClick={handleContinue}>
+              继续购买（刷新并试算）
+            </button>
+          )}
+          {!pending && (
+            <button className="lm-btn" type="button" onClick={onNewSubmission}>
+              开始新的购买
+            </button>
+          )}
+          {!pending && (
+            <Link className="lm-btn" to="/cart">
+              返回购物袋重新选购
+            </Link>
+          )}
+          <button className="lm-btn" type="button" onClick={handleEndRecovery}>
+            结束本次恢复
+          </button>
+        </div>
+
+        <p className="lm-summary-note">
+          查询只读取已创建订单，不会补交原 POST。补交前后若发现同一标识已有订单，会通过查询打开它，
+          不会自动更换标识重复下单。
+        </p>
+      </section>
+    );
+  }
+
+  if (!effectiveMode) {
+    return (
+      <Empty title="无法识别原购买范围">
+        <p>
+          这次提交没有可用的商品参数，查询仍可通过原结算链接进行；如需继续购物，请返回购物袋重新选择商品。
+        </p>
+        <div className="lm-actions">
+          <Link className="lm-btn primary" to="/cart">
+            返回购物袋
+          </Link>
+          <button
+            className="lm-btn"
+            type="button"
+            onClick={() => {
+              clearPendingSubmission(submissionKey, userId);
+              clearCheckoutBegin(submissionKey);
+              clearCheckoutResume(submissionKey, userId);
+              onNewSubmission();
+            }}
+          >
+            开始新的购买
+          </button>
+        </div>
+      </Empty>
+    );
+  }
+
+  return (
+    <CheckoutContents
+      key={`${effectiveMode.kind}:${effectiveMode.kind === "direct" ? `${effectiveMode.skuId}:${effectiveMode.quantity}` : effectiveMode.requested?.join(",") ?? "all"}:${pending ? "resume" : "fresh"}`}
+      mode={effectiveMode}
+      submissionKey={submissionKey}
+      resume={pending}
+      onAmbiguous={handleAmbiguous}
+      onConflict={handleConflict}
+      onConfirmed={handleConfirmed}
+    />
+  );
+}
+
 export function CheckoutPage() {
   const [params, setParams] = useSearchParams();
   const { user } = useStore();
@@ -1196,10 +1495,12 @@ export function CheckoutPage() {
     rawSubmission && SUBMISSION_PATTERN.test(rawSubmission) ? rawSubmission : undefined;
   const [fallbackSubmission] = useState(() => newSubmissionKey());
   const submissionKey = validSubmission ?? fallbackSubmission;
+  const newlyCreated = !validSubmission;
 
   // 直接打开 /checkout 时补一个稳定标识；刷新页面会复用 URL 中的同一个值。
   useEffect(() => {
-    if (validSubmission === submissionKey) return;
+    if (validSubmission) return;
+    markCheckoutBegin(submissionKey, user?.id);
     setParams(
       (existing) => {
         const next = new URLSearchParams(existing);
@@ -1208,9 +1509,9 @@ export function CheckoutPage() {
       },
       { replace: true },
     );
-  }, [submissionKey, setParams, validSubmission]);
+  }, [submissionKey, setParams, user?.id, validSubmission]);
 
-  const mode = useMemo<CheckoutMode | null>(() => {
+  const urlMode = useMemo<CheckoutMode | null>(() => {
     const hasItems = params.has("items");
     const hasSku = params.has("skuId") || params.has("quantity");
     if (hasItems && hasSku) return null;
@@ -1230,21 +1531,15 @@ export function CheckoutPage() {
     return { kind: "cart", requested: undefined };
   }, [params]);
 
-  const modeKey =
-    mode === null
-      ? "invalid"
-      : mode.kind === "direct"
-        ? `direct:${mode.skuId}:${mode.quantity}`
-        : `cart:${mode.requested?.join(",") ?? "all"}`;
-
   function beginNewSubmission() {
-    if (validSubmission) clearPendingSubmission(validSubmission);
+    // 不删除旧标识的恢复记录：另一笔购买使用新标识，原链接仍可继续查询原订单。
     const next = newSubmissionKey();
+    markCheckoutBegin(next, user?.id);
     setParams(
       (existing) => {
-        const params = new URLSearchParams(existing);
-        params.set("submission", next);
-        return params;
+        const query = new URLSearchParams(existing);
+        query.set("submission", next);
+        return query;
       },
       { replace: true },
     );
@@ -1260,7 +1555,7 @@ export function CheckoutPage() {
           <h1>确认订单</h1>
         </div>
       </header>
-      {mode === null ? (
+      {newlyCreated && urlMode === null ? (
         <Empty title="无法识别待结算商品">
           <p>结算链接无效，请回到购物车或商品详情重新选择商品。</p>
           <Link className="lm-btn primary" to="/cart">
@@ -1268,10 +1563,11 @@ export function CheckoutPage() {
           </Link>
         </Empty>
       ) : (
-        <CheckoutContents
-          key={`${user?.id}:${modeKey}:${submissionKey}`}
-          mode={mode}
+        <CheckoutSession
+          key={`${user?.id}:${submissionKey}`}
+          urlMode={urlMode}
           submissionKey={submissionKey}
+          newlyCreated={newlyCreated}
           onNewSubmission={beginNewSubmission}
         />
       )}

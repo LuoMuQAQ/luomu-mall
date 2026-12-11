@@ -23,6 +23,9 @@ const productImages = [];
 const couponCode = "FIX-" + key;
 const directCouponCode = "FIXD-" + key;
 const submissionCouponCode = "FIXS-" + key;
+const quoteCouponCode = "FIXQ-" + key;
+const lookupCouponCode = "FIXL-" + key;
+const quoteQuotaCouponCode = "FIXQQ-" + key;
 let server, base, staff, categoryId, productId, lowProductId, regularSku, scarceSku;
 let nestedCategory;
 
@@ -101,8 +104,11 @@ before(async () => {
   await write(pool, `INSERT INTO lm_coupons (code, title, discount_type, discount_value, min_order_cents, total_quota, starts_at, ends_at)
     VALUES (?, '集成测试券', 'FIXED', 2000, 19900, 1, NOW() - INTERVAL 1 DAY, NOW() + INTERVAL 1 DAY),
            (?, '立即购买测试券', 'FIXED', 2000, 19900, 5, NOW() - INTERVAL 1 DAY, NOW() + INTERVAL 1 DAY),
-           (?, '幂等提交测试券', 'FIXED', 1000, 0, 1, NOW() - INTERVAL 1 DAY, NOW() + INTERVAL 1 DAY)`,
-  [couponCode, directCouponCode, submissionCouponCode]);
+           (?, '幂等提交测试券', 'FIXED', 1000, 0, 1, NOW() - INTERVAL 1 DAY, NOW() + INTERVAL 1 DAY),
+           (?, '报价绑定测试券', 'FIXED', 1000, 0, 10, NOW() - INTERVAL 1 DAY, NOW() + INTERVAL 1 DAY),
+           (?, '报价名额测试券', 'FIXED', 500, 0, 1, NOW() - INTERVAL 1 DAY, NOW() + INTERVAL 1 DAY),
+           (?, '只读查询测试券', 'FIXED', 1000, 0, 3, NOW() - INTERVAL 1 DAY, NOW() + INTERVAL 1 DAY)`,
+  [couponCode, directCouponCode, submissionCouponCode, quoteCouponCode, quoteQuotaCouponCode, lookupCouponCode]);
   const staffEmail = "staff@" + domain;
   await write(pool, "INSERT INTO lm_users (email, nickname, password_hash, role) VALUES (?, '订单管理员', ?, 'STAFF')",
     [staffEmail, await bcrypt.hash(password, 10)]);
@@ -132,7 +138,7 @@ after(async () => {
     await write(pool, `DELETE FROM lm_browse_logs WHERE user_id IN (${fixtureUsers})`, [emailPattern]);
     await write(pool, `DELETE FROM lm_orders WHERE user_id IN (${fixtureUsers})`, [emailPattern]);
     await write(pool, "DELETE FROM lm_users WHERE email LIKE ?", [emailPattern]);
-    await write(pool, "DELETE FROM lm_coupons WHERE code IN (?, ?, ?)", [couponCode, directCouponCode, submissionCouponCode]);
+    await write(pool, "DELETE FROM lm_coupons WHERE code IN (?, ?, ?, ?, ?, ?)", [couponCode, directCouponCode, submissionCouponCode, quoteCouponCode, quoteQuotaCouponCode, lookupCouponCode]);
     if (categoryId) {
       await write(pool, "DELETE FROM lm_product_skus WHERE product_id IN (SELECT id FROM lm_products WHERE category_id IN (?, ?))", [categoryId, nestedCategory ?? categoryId]);
       await write(pool, "DELETE FROM lm_products WHERE category_id IN (?, ?)", [categoryId, nestedCategory ?? categoryId]);
@@ -821,6 +827,346 @@ test("P1-6 首次事务失败后重试成功，购物袋结算重放不重复扣
   assert.equal(cartOrders.total, 1);
   const [cartItems] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_order_items WHERE order_id = ?", [cartOrder.data.id]);
   assert.equal(cartItems.total, 1);
+});
+
+test("R4-1 只读状态查询按账户隔离，未知标识同形，重复查询不改业务数据", async () => {
+  const buyer = buyers[4];
+  const other = buyers[1];
+  await request("/cart", { method: "DELETE", cookie: buyer.cookie, expect: 204 });
+  const fixture = await write(pool, `INSERT INTO lm_products (category_id, spu_code, title, brand, description, status)
+    VALUES (?, ?, ?, '落木测试', '只读查询样本', 'ON_SALE')`, [categoryId, "FIX-LOOK-" + key, "只读查询商品 " + key]);
+  const sku = (await write(pool, `INSERT INTO lm_product_skus
+    (product_id, sku_code, spec_json, spec_summary, price_cents, cost_cents, stock)
+    VALUES (?, ?, JSON_OBJECT('颜色', '米白'), '米白', 12000, 6000, 3)`, [fixture.insertId, "FIX-LOOK-S-" + key])).insertId;
+  const cart = await addCart(buyer, sku, 1, 201);
+  await request(`/cart/items/${cart.id}`, { method: "PATCH", cookie: buyer.cookie, body: { selected: false } });
+  const submissionKey = "lookup-" + key;
+
+  const unknown = await request(`/orders/submissions/${submissionKey}`, { cookie: buyer.cookie });
+  assert.deepEqual(unknown.data, { found: false });
+
+  const { data: preview } = await request("/orders/preview", {
+    method: "POST",
+    cookie: buyer.cookie,
+    body: { addressId: buyer.addressId, skuId: sku, quantity: 2, couponCode: lookupCouponCode },
+  });
+  assert.match(preview.quoteToken, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+  const { data: created } = await request("/orders", {
+    method: "POST",
+    cookie: buyer.cookie,
+    expect: 201,
+    body: {
+      addressId: buyer.addressId,
+      skuId: sku,
+      quantity: 2,
+      couponCode: lookupCouponCode,
+      submissionKey,
+      quoteToken: preview.quoteToken,
+    },
+  });
+  assert.equal(created.payableAmountCents, 23000);
+
+  const businessCounts = async () => {
+    // 只统计本次订单；同一测试账户可能在此前的并发库存测试中还持有其他订单。
+    const [orders] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_orders WHERE id = ?", [created.id]);
+    const [items] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_order_items WHERE order_id = ?", [created.id]);
+    const [events] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_order_events WHERE order_id = ?", [created.id]);
+    const [submissions] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_order_submissions WHERE user_id = ? AND submission_key = ?", [buyer.id, submissionKey]);
+    const [coupon] = await rows(pool, "SELECT used_count AS used FROM lm_coupons WHERE code = ?", [lookupCouponCode]);
+    const [cartRows] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_cart_items WHERE user_id = ?", [buyer.id]);
+    return {
+      orders: orders.total,
+      items: items.total,
+      events: events.total,
+      submissions: submissions.total,
+      stock: await stock(sku),
+      couponUsed: coupon.used,
+      cartRows: cartRows.total,
+    };
+  };
+
+  const before = await businessCounts();
+  assert.deepEqual(before, { orders: 1, items: 1, events: 1, submissions: 1, stock: 1, couponUsed: 1, cartRows: 1 });
+
+  const found = await request(`/orders/submissions/${submissionKey}`, { cookie: buyer.cookie });
+  assert.equal(found.data.found, true);
+  assert.equal(found.data.orderNo, created.orderNo);
+  assert.equal(found.data.status, "PENDING_PAYMENT");
+  assert.ok(found.data.expiresAt);
+  assert.ok(found.data.createdAt);
+
+  // 另一个账户使用同一标识、查询未知标识都得到完全相同的无记录形状。
+  const foreign = await request(`/orders/submissions/${submissionKey}`, { cookie: other.cookie });
+  assert.deepEqual(foreign.data, { found: false });
+  const otherUnknown = await request(`/orders/submissions/${"unknown-" + key}`, { cookie: other.cookie });
+  assert.deepEqual(foreign.data, otherUnknown.data);
+
+  // 对已提交标识反复查询不改变订单、明细、事件、提交记录、库存、券或购物袋。
+  for (let index = 0; index < 3; index++) {
+    const repeated = await request(`/orders/submissions/${submissionKey}`, { cookie: buyer.cookie });
+    assert.equal(repeated.data.orderNo, created.orderNo);
+  }
+  assert.deepEqual(await businessCounts(), before);
+
+  // 已支付订单的查询返回当前 PAID 状态，而不是无记录或原始下单状态。
+  await request(`/orders/${created.orderNo}/pay`, { method: "POST", cookie: buyer.cookie });
+  const paidLookup = await request(`/orders/submissions/${submissionKey}`, { cookie: buyer.cookie });
+  assert.equal(paidLookup.data.found, true);
+  assert.equal(paidLookup.data.orderNo, created.orderNo);
+  assert.equal(paidLookup.data.status, "PAID");
+  assert.deepEqual(await businessCounts(), { orders: 1, items: 1, events: 2, submissions: 1, stock: 1, couponUsed: 1, cartRows: 1 });
+
+  // 另建一笔订单后取消，查询返回 CANCELLED，验证已取消状态同样可恢复。
+  const cancelKey = "lookup-cancel-" + key;
+  const { data: cancelPreview } = await request("/orders/preview", {
+    method: "POST", cookie: buyer.cookie,
+    body: { addressId: buyer.addressId, skuId: sku, quantity: 1 },
+  });
+  const { data: cancelOrder } = await request("/orders", {
+    method: "POST", cookie: buyer.cookie, expect: 201,
+    body: { addressId: buyer.addressId, skuId: sku, quantity: 1, submissionKey: cancelKey, quoteToken: cancelPreview.quoteToken },
+  });
+  await request(`/orders/${cancelOrder.orderNo}/cancel`, { method: "POST", cookie: buyer.cookie });
+  const cancelled = await request(`/orders/submissions/${cancelKey}`, { cookie: buyer.cookie });
+  assert.equal(cancelled.data.found, true);
+  assert.equal(cancelled.data.orderNo, cancelOrder.orderNo);
+  assert.equal(cancelled.data.status, "CANCELLED");
+  const [allOrders] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_orders WHERE id IN (?, ?)", [created.id, cancelOrder.id]);
+  const [allSubmissions] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_order_submissions WHERE user_id = ? AND submission_key IN (?, ?)",
+    [buyer.id, submissionKey, cancelKey]);
+  assert.deepEqual([allOrders.total, allSubmissions.total], [2, 2]);
+  assert.equal(await stock(sku), 1);
+  await request("/cart", { method: "DELETE", cookie: buyer.cookie, expect: 204 });
+});
+
+test("R4-2 报价签名绑定件数、地址、价格与优惠，变化或过期时拒绝创建订单", async () => {
+  const buyer = buyers[1];
+  await request("/cart", { method: "DELETE", cookie: buyer.cookie, expect: 204 });
+  const fixture = await write(pool, `INSERT INTO lm_products (category_id, spu_code, title, brand, description, status)
+    VALUES (?, ?, ?, '落木测试', '报价绑定样本', 'ON_SALE')`, [categoryId, "FIX-QUOTE-" + key, "报价绑定商品 " + key]);
+  const sku = (await write(pool, `INSERT INTO lm_product_skus
+    (product_id, sku_code, spec_json, spec_summary, price_cents, cost_cents, stock)
+    VALUES (?, ?, JSON_OBJECT('颜色', '墨黑'), '墨黑', 15000, 7000, 10)`, [fixture.insertId, "FIX-QUOTE-S-" + key])).insertId;
+  const cartItem = await addCart(buyer, sku, 1);
+  const submissionKey = "quote-" + key;
+
+  const preview = (extra = {}) => request("/orders/preview", {
+    method: "POST",
+    cookie: buyer.cookie,
+    body: {
+      addressId: buyer.addressId,
+      cartItemIds: [cartItem.id],
+      couponCode: quoteCouponCode,
+      ...extra,
+    },
+  });
+  const place = (quoteToken, extra = {}) => request("/orders", {
+    method: "POST",
+    cookie: buyer.cookie,
+    expect: 409,
+    body: {
+      addressId: buyer.addressId,
+      cartItemIds: [cartItem.id],
+      couponCode: quoteCouponCode,
+      submissionKey,
+      quoteToken,
+      ...extra,
+    },
+  });
+  const untouched = async () => {
+    const [orders] = await rows(pool, `SELECT COUNT(*) AS total FROM lm_orders o
+      WHERE o.user_id = ? AND EXISTS (SELECT 1 FROM lm_order_items i WHERE i.order_id = o.id AND i.sku_id = ?)`,
+    [buyer.id, sku]);
+    const [coupon] = await rows(pool, "SELECT used_count AS used FROM lm_coupons WHERE code = ?", [quoteCouponCode]);
+    const [cart] = await rows(pool, "SELECT quantity FROM lm_cart_items WHERE id = ?", [cartItem.id]);
+    return { orders: orders.total, stock: await stock(sku), couponUsed: coupon.used, cartQuantity: cart.quantity };
+  };
+
+  // 1. 件数变化：报价时 1 件，购物袋被改成 3 件。
+  const first = await preview();
+  assert.equal(first.data.items[0].quantity, 1);
+  await request(`/cart/items/${cartItem.id}`, { method: "PATCH", cookie: buyer.cookie, body: { quantity: 3 } });
+  const quantityChanged = await place(first.data.quoteToken);
+  assert.equal(quantityChanged.data.code, "QUOTE_CHANGED");
+  assert.deepEqual(await untouched(), { orders: 0, stock: 10, couponUsed: 0, cartQuantity: 3 });
+
+  // 2. 同一地址 ID 下的地址正文变化。
+  const second = await preview();
+  assert.equal(second.data.items[0].quantity, 3);
+  const [originalAddress] = await rows(pool, "SELECT detail FROM lm_addresses WHERE id = ?", [buyer.addressId]);
+  await write(pool, "UPDATE lm_addresses SET detail = ? WHERE id = ?", ["报价后地址正文已变化", buyer.addressId]);
+  const addressChanged = await place(second.data.quoteToken);
+  assert.equal(addressChanged.data.code, "QUOTE_CHANGED");
+  await write(pool, "UPDATE lm_addresses SET detail = ? WHERE id = ?", [originalAddress.detail, buyer.addressId]);
+  assert.deepEqual(await untouched(), { orders: 0, stock: 10, couponUsed: 0, cartQuantity: 3 });
+
+  // 3. SKU 价格变化。
+  const third = await preview();
+  const [originalSku] = await rows(pool, "SELECT price_cents AS price FROM lm_product_skus WHERE id = ?", [sku]);
+  await write(pool, "UPDATE lm_product_skus SET price_cents = price_cents + 100 WHERE id = ?", [sku]);
+  const priceChanged = await place(third.data.quoteToken);
+  assert.equal(priceChanged.data.code, "QUOTE_CHANGED");
+  await write(pool, "UPDATE lm_product_skus SET price_cents = ? WHERE id = ?", [originalSku.price, sku]);
+  assert.deepEqual(await untouched(), { orders: 0, stock: 10, couponUsed: 0, cartQuantity: 3 });
+
+  // 4. 券名额在报价后被占满：返回明确不可用，而不是按旧报价创建。
+  const quotaPreview = await request("/orders/preview", {
+    method: "POST",
+    cookie: buyer.cookie,
+    body: { addressId: buyer.addressId, cartItemIds: [cartItem.id], couponCode: quoteQuotaCouponCode },
+  });
+  await write(pool, "UPDATE lm_coupons SET used_count = 1 WHERE code = ?", [quoteQuotaCouponCode]);
+  const couponChanged = await request("/orders", {
+    method: "POST",
+    cookie: buyer.cookie,
+    expect: 409,
+    body: {
+      addressId: buyer.addressId,
+      cartItemIds: [cartItem.id],
+      couponCode: quoteQuotaCouponCode,
+      submissionKey,
+      quoteToken: quotaPreview.data.quoteToken,
+    },
+  });
+  assert.equal(couponChanged.data.code, "COUPON_UNAVAILABLE");
+  await write(pool, "UPDATE lm_coupons SET used_count = 0 WHERE code = ?", [quoteQuotaCouponCode]);
+  assert.deepEqual(await untouched(), { orders: 0, stock: 10, couponUsed: 0, cartQuantity: 3 });
+
+  // 5. 报价过期。
+  const expiring = await preview();
+  const previousTtl = process.env.CHECKOUT_QUOTE_TTL_SECONDS;
+  try {
+    process.env.CHECKOUT_QUOTE_TTL_SECONDS = "1";
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const expired = await place(expiring.data.quoteToken);
+    assert.equal(expired.data.code, "QUOTE_EXPIRED");
+  } finally {
+    if (previousTtl === undefined) delete process.env.CHECKOUT_QUOTE_TTL_SECONDS;
+    else process.env.CHECKOUT_QUOTE_TTL_SECONDS = previousTtl;
+  }
+  assert.deepEqual(await untouched(), { orders: 0, stock: 10, couponUsed: 0, cartQuantity: 3 });
+
+  // 重新试算的报价可以创建订单；购物袋、库存与券各处理一次。
+  const finalPreview = await preview();
+  const created = await request("/orders", {
+    method: "POST",
+    cookie: buyer.cookie,
+    expect: 201,
+    body: {
+      addressId: buyer.addressId,
+      cartItemIds: [cartItem.id],
+      couponCode: quoteCouponCode,
+      submissionKey,
+      quoteToken: finalPreview.data.quoteToken,
+    },
+  });
+  assert.equal(created.data.payableAmountCents, 44000);
+  assert.equal(await stock(sku), 7);
+  const [couponAfter] = await rows(pool, "SELECT used_count AS used FROM lm_coupons WHERE code = ?", [quoteCouponCode]);
+  assert.equal(couponAfter.used, 1);
+  const [cartAfter] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_cart_items WHERE id = ?", [cartItem.id]);
+  assert.equal(cartAfter.total, 0);
+  const [orderCount] = await rows(pool, `SELECT COUNT(*) AS total FROM lm_orders o
+      WHERE o.user_id = ? AND EXISTS (SELECT 1 FROM lm_order_items i WHERE i.order_id = o.id AND i.sku_id = ?)`,
+  [buyer.id, sku]);
+  assert.equal(orderCount.total, 1);
+});
+
+test("R4-3a 查询无记录后原 POST 先到：同标识后续确认返回冲突且只有一笔订单", async () => {
+  const buyer = buyers[4];
+  const fixture = await write(pool, `INSERT INTO lm_products (category_id, spu_code, title, brand, description, status)
+    VALUES (?, ?, ?, '落木测试', '晚到原请求样本', 'ON_SALE')`, [categoryId, "FIX-LATEA-" + key, "晚到原请求商品 " + key]);
+  const sku = (await write(pool, `INSERT INTO lm_product_skus
+    (product_id, sku_code, spec_json, spec_summary, price_cents, cost_cents, stock)
+    VALUES (?, ?, JSON_OBJECT('颜色', '灰'), '灰', 20000, 9000, 10)`, [fixture.insertId, "FIX-LATEA-S-" + key])).insertId;
+  const submissionKey = "late-original-" + key;
+  const preview = async (quantity) => (await request("/orders/preview", {
+    method: "POST",
+    cookie: buyer.cookie,
+    body: { addressId: buyer.addressId, skuId: sku, quantity },
+  })).data;
+  const orderBody = (quantity, quoteToken) => ({
+    addressId: buyer.addressId, skuId: sku, quantity, submissionKey, quoteToken,
+  });
+
+  const originalQuote = await preview(1);
+  const missing = await request(`/orders/submissions/${submissionKey}`, { cookie: buyer.cookie });
+  assert.equal(missing.data.found, false);
+
+  // 原 POST 先到。
+  const original = await request("/orders", {
+    method: "POST", cookie: buyer.cookie, expect: 201,
+    body: orderBody(1, originalQuote.quoteToken),
+  });
+  const foundAfterOriginal = await request(`/orders/submissions/${submissionKey}`, { cookie: buyer.cookie });
+  assert.equal(foundAfterOriginal.data.orderNo, original.data.orderNo);
+  assert.equal(foundAfterOriginal.data.status, "PENDING_PAYMENT");
+
+  // 用户随后按新件数重新确认，仍使用同一标识：不自动换键，返回清楚冲突。
+  const reconfirmedQuote = await preview(3);
+  const conflict = await request("/orders", {
+    method: "POST", cookie: buyer.cookie, expect: 409,
+    body: orderBody(3, reconfirmedQuote.quoteToken),
+  });
+  assert.equal(conflict.data.code, "SUBMISSION_CONFLICT");
+  const foundAgain = await request(`/orders/submissions/${submissionKey}`, { cookie: buyer.cookie });
+  assert.equal(foundAgain.data.orderNo, original.data.orderNo);
+
+  const [orders] = await rows(pool, `SELECT COUNT(*) AS total FROM lm_orders
+    WHERE user_id = ? AND id IN (SELECT order_id FROM lm_order_submissions WHERE user_id = ? AND submission_key = ?)`,
+  [buyer.id, buyer.id, submissionKey]);
+  assert.equal(orders.total, 1);
+  const [items] = await rows(pool, `SELECT SUM(quantity) AS quantity FROM lm_order_items WHERE order_id = ?`, [original.data.id]);
+  assert.equal(Number(items.quantity), 1);
+  assert.equal(await stock(sku), 9);
+});
+
+test("R4-3b 查询无记录后新确认先到：晚到的原 POST 返回冲突且只有一笔订单", async () => {
+  const buyer = buyers[4];
+  const fixture = await write(pool, `INSERT INTO lm_products (category_id, spu_code, title, brand, description, status)
+    VALUES (?, ?, ?, '落木测试', '晚到新确认样本', 'ON_SALE')`, [categoryId, "FIX-LATEB-" + key, "晚到新确认商品 " + key]);
+  const sku = (await write(pool, `INSERT INTO lm_product_skus
+    (product_id, sku_code, spec_json, spec_summary, price_cents, cost_cents, stock)
+    VALUES (?, ?, JSON_OBJECT('颜色', '白'), '白', 18000, 8000, 10)`, [fixture.insertId, "FIX-LATEB-S-" + key])).insertId;
+  const submissionKey = "late-reconfirmed-" + key;
+  const preview = async (quantity) => (await request("/orders/preview", {
+    method: "POST",
+    cookie: buyer.cookie,
+    body: { addressId: buyer.addressId, skuId: sku, quantity },
+  })).data;
+  const orderBody = (quantity, quoteToken) => ({
+    addressId: buyer.addressId, skuId: sku, quantity, submissionKey, quoteToken,
+  });
+
+  const originalQuote = await preview(1);
+  const missing = await request(`/orders/submissions/${submissionKey}`, { cookie: buyer.cookie });
+  assert.equal(missing.data.found, false);
+
+  // 用户按当前最新件数重新确认，先于原 POST 到达。
+  const reconfirmedQuote = await preview(3);
+  const reconfirmed = await request("/orders", {
+    method: "POST", cookie: buyer.cookie, expect: 201,
+    body: orderBody(3, reconfirmedQuote.quoteToken),
+  });
+  const found = await request(`/orders/submissions/${submissionKey}`, { cookie: buyer.cookie });
+  assert.equal(found.data.orderNo, reconfirmed.data.orderNo);
+
+  // 原 POST 晚到：命中同标识，明确冲突，不创建第二笔。
+  const lateOriginal = await request("/orders", {
+    method: "POST", cookie: buyer.cookie, expect: 409,
+    body: orderBody(1, originalQuote.quoteToken),
+  });
+  assert.equal(lateOriginal.data.code, "SUBMISSION_CONFLICT");
+  const foundAgain = await request(`/orders/submissions/${submissionKey}`, { cookie: buyer.cookie });
+  assert.equal(foundAgain.data.orderNo, reconfirmed.data.orderNo);
+
+  const [orders] = await rows(pool, `SELECT COUNT(*) AS total FROM lm_orders
+    WHERE user_id = ? AND id IN (SELECT order_id FROM lm_order_submissions WHERE user_id = ? AND submission_key = ?)`,
+  [buyer.id, buyer.id, submissionKey]);
+  assert.equal(orders.total, 1);
+  const [items] = await rows(pool, `SELECT SUM(quantity) AS quantity FROM lm_order_items WHERE order_id = ?`, [reconfirmed.data.id]);
+  assert.equal(Number(items.quantity), 3);
+  assert.equal(await stock(sku), 7);
 });
 
 test("连续失败的登录请求被限流", async () => {

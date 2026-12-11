@@ -1,6 +1,6 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { PoolConnection } from "mysql2/promise";
-import { hasMysqlCode, rows, withTransaction, write } from "../config/db.ts";
+import { hasMysqlCode, pool, rows, withTransaction, write } from "../config/db.ts";
 import { readInteger } from "../config/env.ts";
 import { AppError } from "../middlewares/http.ts";
 import { calculateTotals } from "../utils/money.ts";
@@ -10,6 +10,14 @@ import { recordOrderEvent } from "./order-events.ts";
 import type { Actor } from "./order-events.ts";
 
 const expireMinutes = readInteger("ORDER_EXPIRE_MINUTES", 30, 1, 24 * 60);
+// 报价签名密钥。生产环境应通过 CHECKOUT_QUOTE_SECRET 提供稳定值，使进程重启后
+// 尚未过期的报价仍可校验；未提供时使用进程内随机密钥，重启后旧报价会被要求重算。
+const quoteSigningSecret = process.env.CHECKOUT_QUOTE_SECRET?.trim() || randomBytes(32);
+
+/** 报价有效期；读取环境变量的时机放在校验时，便于隔离测试注入过期场景。 */
+function quoteTtlSeconds() {
+  return readInteger("CHECKOUT_QUOTE_TTL_SECONDS", 10 * 60, 1, 24 * 60 * 60);
+}
 
 export type CheckoutInput =
   | {
@@ -19,6 +27,8 @@ export type CheckoutInput =
       buyerRemark?: string;
       /** 本次购买的稳定提交标识；缺省时保持旧客户端语义（不去重）。 */
       submissionKey?: string;
+      /** 最近一次成功试算的服务端签名凭据；缺省时兼容不发送凭据的旧客户端。 */
+      quoteToken?: string;
     }
   | {
       skuId: number;
@@ -27,6 +37,7 @@ export type CheckoutInput =
       couponCode?: string;
       buyerRemark?: string;
       submissionKey?: string;
+      quoteToken?: string;
     };
 
 /** 请求指纹只由影响订单归属与金额的字段构成，购物袋条目顺序不影响语义。 */
@@ -86,7 +97,7 @@ interface Coupon extends CouponAmount {
 async function checkoutDetails(db: PoolConnection, userId: number, input: CheckoutInput, reserve: boolean) {
   const buyer = await lockBuyer(db, userId);
   const [address] = await rows<Record<string, string>>(db, `SELECT recipient_name AS recipientName, phone, province, city, district, detail
-    FROM lm_addresses WHERE id = ? AND user_id = ?`, [input.addressId, userId]);
+    FROM lm_addresses WHERE id = ? AND user_id = ?${reserve ? " FOR SHARE" : ""}`, [input.addressId, userId]);
   if (!address) throw new AppError(404, "ADDRESS_NOT_FOUND", "收货地址不存在。");
 
   let selections: ResolvedSelection[];
@@ -96,7 +107,7 @@ async function checkoutDetails(db: PoolConnection, userId: number, input: Checko
     cartIds = input.cartItemIds;
     cartPlaceholders = cartIds.map(() => "?").join(", ");
     const rowsFound = await rows<CartSelection>(db, `SELECT id, sku_id AS skuId, quantity, selected FROM lm_cart_items
-      WHERE user_id = ? AND id IN (${cartPlaceholders}) ORDER BY sku_id`, [userId, ...cartIds]);
+      WHERE user_id = ? AND id IN (${cartPlaceholders}) ORDER BY sku_id${reserve ? " FOR UPDATE" : ""}`, [userId, ...cartIds]);
     if (rowsFound.length !== cartIds.length || rowsFound.some((item) => !item.selected)) {
       throw new AppError(409, "CART_CHANGED", "购物车商品已变更，请重新选择结算商品。");
     }
@@ -138,10 +149,89 @@ async function checkoutDetails(db: PoolConnection, userId: number, input: Checko
   return { items, totals: calculateTotals(subtotal, buyer.memberTier, coupon), address, coupon, memberTier: buyer.memberTier, cartIds, cartPlaceholders };
 }
 
+type CheckoutDetails = Awaited<ReturnType<typeof checkoutDetails>>;
+
+/**
+ * 报价指纹只取用户确认时能够感知的内容：商品与件数、单价、地址正文、券和最终金额。
+ * 购物袋行 id 不在其中——同一 SKU/件数即使购物袋行被重建，报价语义仍然一致；
+ * 但购物袋条目的件数变化、地址正文变化或价格变化都会被识别。
+ */
+function quoteFingerprint(input: CheckoutInput, details: CheckoutDetails): string {
+  const snapshot = {
+    kind: "cartItemIds" in input ? "cart" : "direct",
+    items: details.items
+      .map((item) => ({ skuId: item.id, quantity: item.quantity, priceCents: item.priceCents }))
+      .sort((left, right) => left.skuId - right.skuId),
+    address: {
+      recipientName: details.address.recipientName,
+      phone: details.address.phone,
+      province: details.address.province,
+      city: details.address.city,
+      district: details.address.district,
+      detail: details.address.detail,
+    },
+    couponCode: details.coupon?.code ?? null,
+    memberTier: details.memberTier,
+    subtotalCents: details.totals.subtotalCents,
+    couponDiscountCents: details.totals.couponDiscountCents,
+    memberDiscountCents: details.totals.memberDiscountCents,
+    shippingFeeCents: details.totals.shippingFeeCents,
+    payableAmountCents: details.totals.payableAmountCents,
+  };
+  return createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+}
+
+function signQuoteToken(userId: number, fingerprint: string): string {
+  const payload = Buffer.from(JSON.stringify({ v: 1, uid: userId, iat: Date.now(), fp: fingerprint }))
+    .toString("base64url");
+  const signature = createHmac("sha256", quoteSigningSecret).update(payload).digest("base64url");
+  return `${payload}.${signature}`;
+}
+
+function verifyQuoteToken(token: string, userId: number): string {
+  const [payload, signature, extra] = token.split(".");
+  if (!payload || !signature || extra !== undefined) {
+    throw new AppError(409, "QUOTE_INVALID", "试算凭据无效，请重新试算后再提交。");
+  }
+  const expected = createHmac("sha256", quoteSigningSecret).update(payload).digest();
+  let provided: Buffer;
+  try {
+    provided = Buffer.from(signature, "base64url");
+  } catch {
+    throw new AppError(409, "QUOTE_INVALID", "试算凭据无效，请重新试算后再提交。");
+  }
+  if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+    throw new AppError(409, "QUOTE_INVALID", "试算凭据无效，请重新试算后再提交。");
+  }
+  let parsed: { v?: unknown; uid?: unknown; iat?: unknown; fp?: unknown };
+  try {
+    parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as typeof parsed;
+  } catch {
+    throw new AppError(409, "QUOTE_INVALID", "试算凭据无效，请重新试算后再提交。");
+  }
+  if (
+    parsed.v !== 1 ||
+    parsed.uid !== userId ||
+    typeof parsed.fp !== "string" ||
+    !/^[a-f0-9]{64}$/.test(parsed.fp) ||
+    !Number.isSafeInteger(parsed.iat)
+  ) {
+    throw new AppError(409, "QUOTE_INVALID", "试算凭据无效，请重新试算后再提交。");
+  }
+  const issuedAt = parsed.iat as number;
+  const now = Date.now();
+  if (issuedAt > now + 60_000 || now - issuedAt > quoteTtlSeconds() * 1000) {
+    throw new AppError(409, "QUOTE_EXPIRED", "本次报价已过期，请重新试算并确认最新金额后再提交。");
+  }
+  return parsed.fp;
+}
+
 export async function previewOrder(userId: number, input: CheckoutInput) {
-  const { items, totals, address, coupon, memberTier } = await withTransaction(
+  const details = await withTransaction(
     (db) => checkoutDetails(db, userId, input, false));
+  const { items, totals, address, coupon, memberTier } = details;
   return { ...totals, address, couponCode: coupon?.code ?? null, memberTier,
+    quoteToken: signQuoteToken(userId, quoteFingerprint(input, details)),
     items: items.map(({ cartItemId, id, productId, title, coverUrl, specSummary, priceCents, quantity, subtotalCents }) =>
       ({ cartItemId, skuId: id, productId, title, coverUrl, specSummary, priceCents, quantity, subtotalCents })) };
 }
@@ -209,8 +299,20 @@ export async function createOrder(userId: number, input: CheckoutInput, actor: A
         const existing = await findSubmission(db, userId, submissionKey, fingerprint);
         if (existing) return existing;
       }
-      const { items, totals, address, coupon, cartIds, cartPlaceholders } =
-        await checkoutDetails(db, userId, input, true);
+      const details = await checkoutDetails(db, userId, input, true);
+      // 在创建订单的同一事务内，把用户确认过的报价与当前重算结果比对。
+      // 命中已创建的原提交时会在上面直接返回，因此原订单不会受后续价格/地址变化影响。
+      if (input.quoteToken) {
+        const quotedFingerprint = verifyQuoteToken(input.quoteToken, userId);
+        if (quotedFingerprint !== quoteFingerprint(input, details)) {
+          throw new AppError(
+            409,
+            "QUOTE_CHANGED",
+            "商品、件数、收货地址、价格或优惠已发生变化，请核对最新试算结果后再次确认提交。",
+          );
+        }
+      }
+      const { items, totals, address, coupon, cartIds, cartPlaceholders } = details;
 
       for (const item of items) {
         const result = await write(db, "UPDATE lm_product_skus SET stock = stock - ? WHERE id = ? AND stock >= ?",
@@ -266,4 +368,22 @@ export async function createOrder(userId: number, input: CheckoutInput, actor: A
     }
     throw error;
   }
+}
+
+/**
+ * 只读查询某次提交标识对应的订单。查询只使用当前登录用户，未知标识与属于其他账户的
+ * 标识返回完全相同的无记录结果；不触发库存、优惠券、地址或购物袋校验。
+ */
+export async function getSubmissionStatus(userId: number, submissionKey: string) {
+  const [submission] = await rows<{
+    orderNo: string;
+    status: string;
+    createdAt: Date;
+    expiresAt: Date;
+  }>(pool, `SELECT s.order_no AS orderNo, o.status, o.created_at AS createdAt, o.expires_at AS expiresAt
+    FROM lm_order_submissions s JOIN lm_orders o ON o.id = s.order_id AND o.user_id = s.user_id
+    WHERE s.user_id = ? AND s.submission_key = ? LIMIT 1`, [userId, submissionKey]);
+  return submission
+    ? { found: true as const, ...submission }
+    : { found: false as const };
 }

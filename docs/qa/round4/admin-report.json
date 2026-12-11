@@ -1,0 +1,13 @@
+{
+  "errorText": "商品保存失败：模拟保存失败",
+  "errorColor": "rgb(185, 28, 28)",
+  "errorRole": "alert",
+  "drawerOpen": true,
+  "draft": "QA4 当前草稿 B",
+  "focused": "title",
+  "drawerTitle": [
+    "编辑商品",
+    "基本资料",
+    "商品名称"
+  ]
+}

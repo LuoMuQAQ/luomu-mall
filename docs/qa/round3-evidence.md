@@ -31,9 +31,9 @@
 
 截图：
 
-- [待确认状态](p1-pending.png)
-- [刷新后仍待确认](p1-pending-refresh.png)
-- [恢复到原订单详情](p1-recovered-order.png)
+- [待确认状态](round3/p1-pending.png)
+- [刷新后仍待确认](round3/p1-pending-refresh.png)
+- [恢复到原订单详情](round3/p1-recovered-order.png)
 
 ## 服务端集成回归
 
@@ -57,9 +57,9 @@
 
 截图：
 
-- [A→B 迟到成功](p2-1-late-save-keeps-b-draft.png)
-- [关闭重开 A 迟到成功](p2-1-reopen-a-keeps-new-draft-final.png)
-- [迟到失败](p2-1-late-failure-keeps-b-draft.png)
+- [A→B 迟到成功](round3/p2-1-late-save-keeps-b-draft.png)
+- [关闭重开 A 迟到成功](round3/p2-1-reopen-a-keeps-new-draft-final.png)
+- [迟到失败](round3/p2-1-late-failure-keeps-b-draft.png)
 
 ## P2-2 「重新试算」确实发送新报价
 
@@ -77,14 +77,16 @@
 
 截图：
 
-- [地址不可用要求重选](p2-address-reselect-required.png)
-- [试算超时](p2-quote-timeout.png)
-- [迟到报价被忽略](p2-2-late-quote-ignored.png)
+- [地址不可用要求重选](round3/p2-address-reselect-required.png)
+- [试算超时](round3/p2-quote-timeout.png)
+- [迟到报价被忽略](round3/p2-2-late-quote-ignored.png)
 
 ## P2-3 优惠券真实减免
 
-- 手机视口 `390×844` 下连续切换 `Q3PERCENT → Q3IDEM → Q3QUOTA1`，券卡与费用明细同步：
+- 在 `390×844` 手机视口完成连续切换 `Q3PERCENT → Q3IDEM → Q3QUOTA1`，券卡与费用明细同步：
   `-¥5.60 → -¥20.00 → -¥20.00`；底栏同时显示 `¥92.00` 与「已减 ¥20.00」。
+  下列截图中 `p2-mobile-coupon-recovered.png` 为 `390×844` 手机视口；`p2-mobile-coupon-applied.png`
+  与 `p2-mobile-coupon-rejected.png` 实际尺寸为 `1380×704`，是同一流程的桌面视口记录，并非手机截图。
 - 外部耗尽 `Q3QUOTA1` 名额后更换地址触发试算失败：选中券卡显示「未抵扣 · 本单试算未完成」，
   费用明细显示「未抵扣」，实付为「—」，提交按钮禁用。
 - 恢复券名额后点击「重新试算」：券卡恢复「已使用 · 本单实减 ¥20.00」，实付 `¥92.00`，提交可用。
@@ -92,24 +94,27 @@
 
 截图：
 
-- [手机端真实减免](p2-mobile-coupon-applied.png)
-- [名额耗尽未抵扣](p2-mobile-coupon-rejected.png)
-- [恢复后真实实减](p2-mobile-coupon-recovered.png)
+- [手机端真实减免](round3/p2-mobile-coupon-applied.png)
+- [名额耗尽未抵扣](round3/p2-mobile-coupon-rejected.png)
+- [恢复后真实实减](round3/p2-mobile-coupon-recovered.png)
 
-## P2-4 小写订单号与慢网切换
+## P2-4 小写订单号、订单号格式与慢网切换
 
 - `/admin/orders?order=lm-demo-0001`：抽屉标题为 `订单 LM-DEMO-0001`，正文完整显示已取消订单、
   收货信息、商品明细、状态时间线与邮件区。
-- `/admin/orders?order=not-a-valid%21`：标题规范为 `NOT-A-VALID!`，正文提示「订单号无效，请检查链接中的订单编号。」。
-- `/admin/orders?order=LM-DEMO-9999`：正文「订单不存在。」并提供重试。
+- `/admin/orders?order=not-a-valid%21`：订单号**格式无效**。标题规范为 `NOT-A-VALID!`，正文提示
+  「订单号无效，请检查链接中的订单编号。」，不会发起订单查询。
+- `/admin/orders?order=LM-DEMO-9999`：订单号**格式有效但订单不存在**。正文「订单不存在。」并提供重试。
+  两种状态使用不同文案，不能混为同一种错误。
 - 慢网从 `LM3B66FA…` 切换到 `LM4384B5…`：加载期间标题已是新订单，正文为「正在载入…」，
   不显示上一笔订单；3 秒后只显示新订单内容与操作。
 
-截图：
+截图（均为桌面视口 `1380×704`）：
 
-- [小写订单号](p2-4-lowercase-order-link.png)
-- [无效订单号](p2-4-invalid-order.png)
-- [慢网切换加载态](p2-4-slow-switch-loading.png)
+- [小写订单号](round3/p2-4-lowercase-order-link.png)
+- [格式无效](round3/p2-4-invalid-format.png)
+- [格式有效但订单不存在](round3/p2-4-order-not-found.png)
+- [慢网切换加载态](round3/p2-4-slow-switch-loading.png)
 
 ## 回归与升级
 
@@ -123,8 +128,8 @@
 
 | 截图 | 说明 |
 | --- | --- |
-| [正常购物袋结算](p2-cart-order-created.png) | 订单详情使用地址 B 与优惠券 |
-| [保存新地址](p2-new-address-selected.png) | 新地址 C 自动选中并试算 |
+| [正常购物袋结算](round3/p2-cart-order-created.png) | 订单详情使用地址 B 与优惠券 |
+| [保存新地址](round3/p2-new-address-selected.png) | 新地址 C 自动选中并试算 |
 
 ## 剩余限制
 

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api, message, newSubmissionKey } from "../../lib/api";
 import { money, number } from "../../lib/format";
+import { markCheckoutBegin } from "./checkoutStorage";
 import { useStore } from "./StoreContext";
 import {
   ConfirmButton,
@@ -24,7 +25,7 @@ function patchItem(id: number, json: { quantity?: number; selected?: boolean }) 
 }
 
 function CartContents() {
-  const { coupons, refreshCart } = useStore();
+  const { coupons, refreshCart, user } = useStore();
   const navigate = useNavigate();
   const [cart, setCart] = useState<Partial<CartResponse> & { error?: string }>();
   const [reading, setReading] = useState(0);
@@ -287,9 +288,11 @@ function CartContents() {
             <button
               className="lm-btn primary lm-btn-full"
               type="button"
-              onClick={() =>
-                navigate("/checkout" + "?submission=" + encodeURIComponent(newSubmissionKey()))
-              }
+              onClick={() => {
+                const submission = newSubmissionKey();
+                markCheckoutBegin(submission, user?.id);
+                navigate("/checkout?submission=" + encodeURIComponent(submission));
+              }}
             >
               去结算 <ArrowRight size={16} aria-hidden="true" />
             </button>
