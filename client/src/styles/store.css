@@ -101,8 +101,7 @@
 .store-footer { background: var(--lm-soft); border-top: 1px solid var(--lm-line); }
 .store-footer-main { display: grid; grid-template-columns: 1fr 1.2fr 1fr; align-items: start; gap: 22px; padding-block: 32px; }
 .store-footer-main nav { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
-.store-footer-main p, .store-footer-credit { color: var(--lm-muted); }
-.store-root .store-footer-credit { padding-block: 14px; border-top: 1px solid var(--lm-line); font-size: 13px; }
+.store-footer-main p { color: var(--lm-muted); }
 
 /* Home window and catalog */
 .store-home { padding-block: 16px 64px; }

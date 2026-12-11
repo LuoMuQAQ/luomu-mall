@@ -90,7 +90,7 @@ export function StoreLayout() {
         <div><Link to="/" className="store-brand"><BrandMark compact /><span>落木 <b>LUOMU</b></span></Link><p>简洁实用的日常生活百货。</p></div>
         <nav aria-label="页脚商品分类">{topCategories.map(({ id, name }) => <Link key={id} to={`/products?categoryId=${id}`}>{name}</Link>)}</nav>
         <nav aria-label="页脚服务链接"><Link to="/account">个人中心</Link><Link to="/orders">我的订单</Link><Link to="/admin">管理后台 <ArrowUpRight size={14} /></Link></nav>
-      </div><p className="store-footer-credit">落木 · LUOMU　课程项目</p>
+      </div>
     </div></footer>
   </div>;
 }
