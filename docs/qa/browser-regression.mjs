@@ -1,22 +1,11 @@
 #!/usr/bin/env node
 /**
- * 第六轮浏览器回归（第七轮扩展）：隔离库 + 同一标签页/同一 SPA 实例内的迟到响应竞态。
+ * 落木 Chrome 回归。按 docs/qa/README.md 准备隔离数据库和应用实例。
  *
- * 第七轮在保留全部既有场景和断言的基础上：
- *   - `backToCartAndReturn()` 等购物袋页面真正渲染、结算界面卸载后再执行浏览器返回；
- *   - 新增迟到购物袋 `GET /api/cart` 响应场景（旧会话 401 / 旧 200 / 真实 401 / 网络失败 / 5xx），
- *     与第六轮的迟到下单 `POST /api/orders` 401 场景明确区分。
+ *   node docs/qa/browser-regression.mjs
+ *   node docs/qa/browser-regression.mjs --only=P1-1-409,P1-cart-late-401-b
  *
- * 运行前准备（见 readme / docs/qa/round7-evidence.md）：
- *   DB_NAME=luomu_mall_qa6 pnpm db:init
- *   DB_NAME=luomu_mall_qa6 PORT=3106 MAIL_MODE=mock CHECKOUT_QUOTE_SECRET=... node server/src/index.ts
- *   cd client && PORT=3106 pnpm exec vite --port 5186 --bypass-lock
- *
- * 运行：
- *   node docs/qa/round6/browser-regression.mjs
- *   node docs/qa/round6/browser-regression.mjs --only=P1-1-409,P1-cart-late-401-b
- *
- * 脚本只写 QA_DB 指定的隔离库；拒绝在开发库 / 生产库上运行。
+ * 截图和 JSON 报告写入 docs/qa/artifacts/。
  */
 import { execSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -26,8 +15,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repo = resolve(here, "../../..");
-const outDir = here;
+const repo = resolve(here, "../..");
+const outDir = join(here, "artifacts");
 const requireFromRepo = createRequire(join(repo, "package.json"));
 const requireFromServer = createRequire(join(repo, "server", "package.json"));
 
@@ -2448,6 +2437,7 @@ async function main() {
 }
 
 try {
+  await mkdir(outDir, { recursive: true });
   await main();
   report.status = "passed";
 } catch (error) {
