@@ -1169,6 +1169,180 @@ test("R4-3b 查询无记录后新确认先到：晚到的原 POST 返回冲突�
   assert.equal(await stock(sku), 7);
 });
 
+
+test("R5-1 同地址 ID 正文变化使旧报价失效，订单快照与最新报价逐字段一致", async () => {
+  const buyer = buyers[5];
+  await request("/cart", { method: "DELETE", cookie: buyer.cookie, expect: 204 });
+  const fixture = await write(pool, `INSERT INTO lm_products (category_id, spu_code, title, brand, description, status)
+    VALUES (?, ?, ?, '落木测试', '第五轮地址报价样本', 'ON_SALE')`, [categoryId, "FIX-R5A-" + key, "地址报价商品 " + key]);
+  const sku = (await write(pool, `INSERT INTO lm_product_skus
+    (product_id, sku_code, spec_json, spec_summary, price_cents, cost_cents, stock)
+    VALUES (?, ?, JSON_OBJECT('颜色', '岩灰'), '岩灰', 12000, 5000, 10)`, [fixture.insertId, "FIX-R5A-S-" + key])).insertId;
+  const item = await addCart(buyer, sku, 1);
+  const submissionKey = "r5-address-" + key;
+  const body = (quoteToken) => ({
+    addressId: buyer.addressId, cartItemIds: [item.id], submissionKey, quoteToken,
+  });
+  const preview = () => request("/orders/preview", {
+    method: "POST", cookie: buyer.cookie,
+    body: { addressId: buyer.addressId, cartItemIds: [item.id] },
+  });
+  const [original] = await rows(pool, `SELECT recipient_name AS recipientName, phone, province, city, district, detail
+    FROM lm_addresses WHERE id = ?`, [buyer.addressId]);
+  const changes = {
+    recipientName: "地址测试新收件人", phone: "13900000001", province: "浙江省",
+    city: "杭州市", district: "西湖区", detail: "地址测试新正文 1808 室",
+  };
+  const untouched = async () => {
+    const [orders] = await rows(pool, `SELECT COUNT(*) AS total FROM lm_orders o
+      WHERE o.user_id = ? AND EXISTS (SELECT 1 FROM lm_order_items i WHERE i.order_id = o.id AND i.sku_id = ?)`,
+    [buyer.id, sku]);
+    const [cart] = await rows(pool, "SELECT quantity FROM lm_cart_items WHERE id = ?", [item.id]);
+    return { orders: orders.total, stock: await stock(sku), cartQuantity: cart.quantity };
+  };
+
+  // 报价发出后逐一修改同一地址 ID 的六个正文字段：全部必须拒绝，且业务数据不变。
+  for (const [field, value] of Object.entries(changes)) {
+    const quote = await preview();
+    assert.equal(quote.data.address[field], original[field]);
+    assert.match(quote.data.quoteToken, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+    assert.ok(Number.isFinite(Date.parse(quote.data.quoteExpiresAt)));
+    const column = field.replace(/[A-Z]/g, (letter) => "_" + letter.toLowerCase());
+    await write(pool, `UPDATE lm_addresses SET ${column} = ? WHERE id = ?`, [value, buyer.addressId]);
+    const rejected = await request("/orders", {
+      method: "POST", cookie: buyer.cookie, expect: 409, body: body(quote.data.quoteToken),
+    });
+    assert.equal(rejected.data.code, "QUOTE_CHANGED");
+    assert.deepEqual(await untouched(), { orders: 0, stock: 10, cartQuantity: 1 });
+    await write(pool, `UPDATE lm_addresses SET ${column} = ? WHERE id = ?`, [original[field], buyer.addressId]);
+  }
+
+  // 最终一次正文修改后重新试算并明确提交：订单快照与报价逐字段一致。
+  await write(pool, `UPDATE lm_addresses SET recipient_name = ?, phone = ?, province = ?, city = ?,
+    district = ?, detail = ? WHERE id = ?`,
+  [changes.recipientName, changes.phone, changes.province, changes.city, changes.district, changes.detail, buyer.addressId]);
+  const finalQuote = await preview();
+  assert.deepEqual(finalQuote.data.address, changes);
+  const created = await request("/orders", {
+    method: "POST", cookie: buyer.cookie, expect: 201, body: body(finalQuote.data.quoteToken),
+  });
+  const [savedAddress] = await rows(pool, "SELECT address_snapshot_json AS address FROM lm_orders WHERE id = ?", [created.data.id]);
+  const snapshot = typeof savedAddress.address === "string" ? JSON.parse(savedAddress.address) : savedAddress.address;
+  assert.deepEqual(snapshot, finalQuote.data.address);
+  const detail = await request(`/orders/${created.data.orderNo}`, { cookie: buyer.cookie });
+  assert.deepEqual(detail.data.address, finalQuote.data.address);
+  assert.equal(await stock(sku), 9);
+  const [events] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_order_events WHERE order_id = ?", [created.data.id]);
+  assert.equal(events.total, 1);
+});
+
+test("R5-2 同 SKU 同价改规格/标题使旧报价失效，规格键顺序不影响，原单快照可重放", async () => {
+  const buyer = buyers[5];
+  await request("/cart", { method: "DELETE", cookie: buyer.cookie, expect: 204 });
+  const fixture = await write(pool, `INSERT INTO lm_products (category_id, spu_code, title, brand, description, status)
+    VALUES (?, ?, ?, '落木测试', '第五轮规格报价样本', 'ON_SALE')`, [categoryId, "FIX-R5S-" + key, "规格报价商品 " + key]);
+  const sku = (await write(pool, `INSERT INTO lm_product_skus
+    (product_id, sku_code, spec_json, spec_summary, price_cents, cost_cents, stock)
+    VALUES (?, ?, JSON_OBJECT('颜色', '岩灰', '材质', '铝合金'), '岩灰', 15000, 6000, 10)`,
+  [fixture.insertId, "FIX-R5S-S-" + key])).insertId;
+  const item = await addCart(buyer, sku, 1);
+  const submissionKey = "r5-spec-" + key;
+  const preview = () => request("/orders/preview", {
+    method: "POST", cookie: buyer.cookie,
+    body: { addressId: buyer.addressId, cartItemIds: [item.id] },
+  });
+  const place = (quoteToken, key = submissionKey) => request("/orders", {
+    method: "POST", cookie: buyer.cookie,
+    body: { addressId: buyer.addressId, cartItemIds: [item.id], submissionKey: key, quoteToken },
+  });
+  const untouched = async () => {
+    const [orders] = await rows(pool, `SELECT COUNT(*) AS total FROM lm_orders o
+      WHERE o.user_id = ? AND EXISTS (SELECT 1 FROM lm_order_items i WHERE i.order_id = o.id AND i.sku_id = ?)`,
+    [buyer.id, sku]);
+    const [cart] = await rows(pool, "SELECT quantity FROM lm_cart_items WHERE id = ?", [item.id]);
+    return { orders: orders.total, stock: await stock(sku), cartQuantity: cart.quantity };
+  };
+
+  const first = await preview();
+  assert.deepEqual(first.data.items.map(({ title, specSummary }) => ({ title, specSummary })), [
+    { title: "规格报价商品 " + key, specSummary: "岩灰" },
+  ]);
+  await write(pool, `UPDATE lm_product_skus SET spec_summary = ?, spec_json = ? WHERE id = ?`,
+    ["墨黑", JSON.stringify({ 颜色: "墨黑", 材质: "铝合金" }), sku]);
+  const specChanged = await request("/orders", {
+    method: "POST", cookie: buyer.cookie, expect: 409,
+    body: { addressId: buyer.addressId, cartItemIds: [item.id], submissionKey, quoteToken: first.data.quoteToken },
+  });
+  assert.equal(specChanged.data.code, "QUOTE_CHANGED");
+  assert.deepEqual(await untouched(), { orders: 0, stock: 10, cartQuantity: 1 });
+
+  // 新报价已展示墨黑；随后只调整规格 JSON 的字段顺序，不应被误判为内容变化。
+  const second = await preview();
+  assert.equal(second.data.items[0].specSummary, "墨黑");
+  await write(pool, "UPDATE lm_product_skus SET spec_json = ? WHERE id = ?",
+    [JSON.stringify({ 材质: "铝合金", 颜色: "墨黑" }), sku]);
+  const created = await request("/orders", {
+    method: "POST", cookie: buyer.cookie, expect: 201,
+    body: { addressId: buyer.addressId, cartItemIds: [item.id], submissionKey, quoteToken: second.data.quoteToken },
+  });
+  const [savedItem] = await rows(pool, `SELECT product_title AS title, spec_summary AS specSummary
+    FROM lm_order_items WHERE order_id = ? AND sku_id = ?`, [created.data.id, sku]);
+  assert.deepEqual(savedItem, { title: "规格报价商品 " + key, specSummary: "墨黑" });
+  assert.equal(await stock(sku), 9);
+  const [ordersAfter] = await rows(pool, `SELECT COUNT(*) AS total FROM lm_orders o
+    WHERE o.user_id = ? AND EXISTS (SELECT 1 FROM lm_order_items i WHERE i.order_id = o.id AND i.sku_id = ?)`,
+  [buyer.id, sku]);
+  assert.equal(ordersAfter.total, 1);
+
+  // 下单后再次修改同一 SKU 的规格与商品标题：同标识重放仍返回原订单与原快照。
+  await write(pool, "UPDATE lm_product_skus SET spec_summary = ?, spec_json = ? WHERE id = ?",
+    ["新墨黑", JSON.stringify({ 颜色: "新墨黑", 材质: "钛合金" }), sku]);
+  await write(pool, "UPDATE lm_products SET title = ? WHERE id = ?", ["规格报价商品已改名 " + key, fixture.insertId]);
+  const replay = await request("/orders", {
+    method: "POST", cookie: buyer.cookie, expect: 200,
+    body: { addressId: buyer.addressId, cartItemIds: [item.id], submissionKey, quoteToken: second.data.quoteToken },
+  });
+  assert.equal(replay.data.idempotentReplay, true);
+  assert.equal(replay.data.orderNo, created.data.orderNo);
+  const replayDetail = await request(`/orders/${created.data.orderNo}`, { cookie: buyer.cookie });
+  assert.equal(replayDetail.data.items[0].specSummary, "墨黑");
+  assert.equal(replayDetail.data.items[0].title, "规格报价商品 " + key);
+  assert.equal(await stock(sku), 9);
+
+  // 立即购买路径：同 ID、同价格只改商品标题，旧报价同样失效；不传报价凭据的旧客户端保持兼容。
+  const directKey = "r5-direct-" + key;
+  const directPreview = await request("/orders/preview", {
+    method: "POST", cookie: buyer.cookie,
+    body: { addressId: buyer.addressId, skuId: sku, quantity: 1 },
+  });
+  await write(pool, "UPDATE lm_products SET title = ? WHERE id = ?", ["立即购买改名商品 " + key, fixture.insertId]);
+  const titleChanged = await request("/orders", {
+    method: "POST", cookie: buyer.cookie, expect: 409,
+    body: { addressId: buyer.addressId, skuId: sku, quantity: 1, submissionKey: directKey, quoteToken: directPreview.data.quoteToken },
+  });
+  assert.equal(titleChanged.data.code, "QUOTE_CHANGED");
+  const freshPreview = await request("/orders/preview", {
+    method: "POST", cookie: buyer.cookie,
+    body: { addressId: buyer.addressId, skuId: sku, quantity: 1 },
+  });
+  const directCreated = await request("/orders", {
+    method: "POST", cookie: buyer.cookie, expect: 201,
+    body: { addressId: buyer.addressId, skuId: sku, quantity: 1, submissionKey: directKey, quoteToken: freshPreview.data.quoteToken },
+  });
+  const [directItem] = await rows(pool, `SELECT product_title AS title, spec_summary AS specSummary
+    FROM lm_order_items WHERE order_id = ?`, [directCreated.data.id]);
+  assert.deepEqual(directItem, { title: "立即购买改名商品 " + key, specSummary: "新墨黑" });
+  assert.equal(await stock(sku), 8);
+
+  // 旧客户端不发送 quoteToken：保持原有兼容语义，仍可下单。
+  const legacy = await request("/orders", {
+    method: "POST", cookie: buyer.cookie, expect: 201,
+    body: { addressId: buyer.addressId, skuId: sku, quantity: 1, submissionKey: "r5-legacy-" + key },
+  });
+  assert.equal(legacy.data.status, "PENDING_PAYMENT");
+  assert.equal(await stock(sku), 7);
+});
+
 test("连续失败的登录请求被限流", async () => {
   let refused = false;
   for (let index = 0; index < 11; index++) {

@@ -34,8 +34,8 @@ export function newSubmissionKey(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 }
 
-export async function api<T>(path: string, options: RequestInit & { json?: unknown } = {}): Promise<T> {
-  const { json, ...init } = options;
+export async function api<T>(path: string, options: RequestInit & { json?: unknown; manualAuth?: boolean } = {}): Promise<T> {
+  const { json, manualAuth, ...init } = options;
   const headers = json === undefined ? init.headers : new Headers(init.headers);
   if (headers instanceof Headers && json !== undefined) {
     headers.set("Content-Type", "application/json");
@@ -47,7 +47,7 @@ export async function api<T>(path: string, options: RequestInit & { json?: unkno
   });
   if (!response.ok) {
     const payload: { error?: string; code?: string } = await response.json().catch(() => ({}));
-    if (response.status === 401 && !init.signal?.aborted) {
+    if (response.status === 401 && !manualAuth && !init.signal?.aborted) {
       if (path.startsWith("/admin/")) {
         window.dispatchEvent(new Event("luomu:admin-signout"));
       } else if (

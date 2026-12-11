@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { escapeHtml } from "../src/utils/html.ts";
 import { csvText } from "../src/utils/csv.ts";
+import { canonicalJson } from "../src/utils/canonical.ts";
 import { calculateTotals, memberTierFor } from "../src/utils/money.ts";
 
 test("整数金额按优惠券、会员折扣的顺序计算", () => {
@@ -25,6 +26,15 @@ test("会员金额达到门槛即升级", () => {
 
 test("邮件动态文本正确转义", () => {
   assert.equal(escapeHtml('陈 & 林 <收货> "A" \'B\''), "陈 &amp; 林 &lt;收货&gt; &quot;A&quot; &#39;B&#39;");
+});
+
+test("规格 JSON 规范化忽略字段顺序但保留内容差异", () => {
+  const left = canonicalJson({ 材质: "铝合金", 颜色: "岩灰", 尺寸: { 宽度: 10, 高度: 2 } });
+  const right = canonicalJson('{"尺寸":{"高度":2,"宽度":10},"颜色":"岩灰","材质":"铝合金"}');
+  assert.equal(left, right);
+  assert.notEqual(left, canonicalJson({ 颜色: "墨黑", 材质: "铝合金", 尺寸: { 宽度: 10, 高度: 2 } }));
+  assert.notEqual(left, canonicalJson({ 颜色: "岩灰", 材质: "铝合金", 尺寸: { 宽度: 11, 高度: 2 } }));
+  assert.equal(left, '{"尺寸":{"宽度":10,"高度":2},"材质":"铝合金","颜色":"岩灰"}');
 });
 
 test("CSV 有 UTF-8 BOM，并把文本按字面值导出", () => {

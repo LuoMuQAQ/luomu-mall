@@ -3,6 +3,7 @@ import type { PoolConnection } from "mysql2/promise";
 import { hasMysqlCode, pool, rows, withTransaction, write } from "../config/db.ts";
 import { readInteger } from "../config/env.ts";
 import { AppError } from "../middlewares/http.ts";
+import { canonicalJson } from "../utils/canonical.ts";
 import { calculateTotals } from "../utils/money.ts";
 import type { CouponAmount } from "../utils/money.ts";
 import { lockBuyer } from "./commerce.ts";
@@ -79,6 +80,7 @@ interface Sku {
   id: number;
   productId: number;
   skuCode: string;
+  specJson: unknown;
   specSummary: string;
   priceCents: number;
   costCents: number;
@@ -119,7 +121,8 @@ async function checkoutDetails(db: PoolConnection, userId: number, input: Checko
   const items: (Sku & Product & { cartItemId: number | null; quantity: number; subtotalCents: number })[] = [];
   for (const selection of selections) {
     const [sku] = await rows<Sku>(db, `SELECT id, product_id AS productId, sku_code AS skuCode,
-      spec_summary AS specSummary, price_cents AS priceCents, cost_cents AS costCents, stock, is_active AS isActive
+      spec_json AS specJson, spec_summary AS specSummary, price_cents AS priceCents,
+      cost_cents AS costCents, stock, is_active AS isActive
       FROM lm_product_skus WHERE id = ?${reserve ? " FOR UPDATE" : ""}`, [selection.skuId]);
     const [product] = sku?.isActive ? await rows<Product>(db, `SELECT p.title, p.cover_url AS coverUrl FROM lm_products p
       JOIN lm_categories c ON c.id = p.category_id LEFT JOIN lm_categories parent ON parent.id = c.parent_id
@@ -152,15 +155,24 @@ async function checkoutDetails(db: PoolConnection, userId: number, input: Checko
 type CheckoutDetails = Awaited<ReturnType<typeof checkoutDetails>>;
 
 /**
- * 报价指纹只取用户确认时能够感知的内容：商品与件数、单价、地址正文、券和最终金额。
- * 购物袋行 id 不在其中——同一 SKU/件数即使购物袋行被重建，报价语义仍然一致；
- * 但购物袋条目的件数变化、地址正文变化或价格变化都会被识别。
+ * 报价指纹只取用户确认时能够感知的内容：商品名称、规格摘要与规格数据、件数、
+ * 单价、地址正文、券和最终金额。购物袋行 id 不在其中——同一 SKU/件数即使购物袋行
+ * 被重建，报价语义仍然一致；但商品改名、同 SKU 改规格、件数变化、地址正文变化或
+ * 价格变化都会被识别。规格 JSON 先递归排序键，避免字段顺序调整造成误判。
  */
 function quoteFingerprint(input: CheckoutInput, details: CheckoutDetails): string {
   const snapshot = {
     kind: "cartItemIds" in input ? "cart" : "direct",
     items: details.items
-      .map((item) => ({ skuId: item.id, quantity: item.quantity, priceCents: item.priceCents }))
+      .map((item) => ({
+        skuId: item.id,
+        productId: item.productId,
+        title: item.title,
+        specSummary: item.specSummary,
+        spec: canonicalJson(item.specJson),
+        quantity: item.quantity,
+        priceCents: item.priceCents,
+      }))
       .sort((left, right) => left.skuId - right.skuId),
     address: {
       recipientName: details.address.recipientName,
@@ -181,8 +193,8 @@ function quoteFingerprint(input: CheckoutInput, details: CheckoutDetails): strin
   return createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
 }
 
-function signQuoteToken(userId: number, fingerprint: string): string {
-  const payload = Buffer.from(JSON.stringify({ v: 1, uid: userId, iat: Date.now(), fp: fingerprint }))
+function signQuoteToken(userId: number, fingerprint: string, issuedAt: number): string {
+  const payload = Buffer.from(JSON.stringify({ v: 1, uid: userId, iat: issuedAt, fp: fingerprint }))
     .toString("base64url");
   const signature = createHmac("sha256", quoteSigningSecret).update(payload).digest("base64url");
   return `${payload}.${signature}`;
@@ -230,8 +242,12 @@ export async function previewOrder(userId: number, input: CheckoutInput) {
   const details = await withTransaction(
     (db) => checkoutDetails(db, userId, input, false));
   const { items, totals, address, coupon, memberTier } = details;
+  const issuedAt = Date.now();
+  const quoteToken = signQuoteToken(userId, quoteFingerprint(input, details), issuedAt);
   return { ...totals, address, couponCode: coupon?.code ?? null, memberTier,
-    quoteToken: signQuoteToken(userId, quoteFingerprint(input, details)),
+    quoteToken,
+    // 与签名中的 iat 使用同一时刻，前端可据此在过期前重新试算。
+    quoteExpiresAt: new Date(issuedAt + quoteTtlSeconds() * 1000).toISOString(),
     items: items.map(({ cartItemId, id, productId, title, coverUrl, specSummary, priceCents, quantity, subtotalCents }) =>
       ({ cartItemId, skuId: id, productId, title, coverUrl, specSummary, priceCents, quantity, subtotalCents })) };
 }
@@ -308,7 +324,7 @@ export async function createOrder(userId: number, input: CheckoutInput, actor: A
           throw new AppError(
             409,
             "QUOTE_CHANGED",
-            "商品、件数、收货地址、价格或优惠已发生变化，请核对最新试算结果后再次确认提交。",
+            "商品名称、规格、件数、收货地址、价格或优惠已发生变化，请核对最新试算结果后再次确认提交。",
           );
         }
       }

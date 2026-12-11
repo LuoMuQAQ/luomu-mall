@@ -68,6 +68,17 @@ const LEGACY_SUBMISSION_PREFIX = "luomu.checkout.submission.";
 const BEGIN_PREFIX = "luomu.checkout.begin.";
 const RESUME_PREFIX = "luomu.checkout.resume.";
 
+/**
+ * 「本标签页刚发起的新购买」标记除 sessionStorage 外，还保留在当前 JS 实例的内存中。
+ * 浏览器禁止 sessionStorage（getter 抛错或写入失败）时，立即购买/去结算仍能进入正常
+ * 试算；新标签页、关闭重开和复制链接没有这份内存标记，仍按历史链接只读查单。
+ */
+interface BeginMarker {
+  userId?: number | null;
+  at: number;
+}
+const memoryBegins = new Map<string, BeginMarker>();
+
 function storage(): Storage | undefined {
   try {
     return typeof window === "undefined" ? undefined : window.sessionStorage;
@@ -211,12 +222,14 @@ export function clearPendingSubmission(key: string, userId?: number) {
   }
 }
 
-interface BeginMarker {
-  userId?: number | null;
-  at: number;
+function storageBegin(key: string): Partial<BeginMarker> | undefined {
+  const box = storage();
+  return box ? readJson<Partial<BeginMarker>>(box, BEGIN_PREFIX + key) : undefined;
 }
 
 export function markCheckoutBegin(key: string, userId?: number) {
+  // 内存标记先写入：即使随后 sessionStorage 写入被禁止，本次新购买仍然成立。
+  memoryBegins.set(key, { userId: userId ?? null, at: Date.now() });
   const box = storage();
   if (!box) return;
   writeJson(box, BEGIN_PREFIX + key, { userId: userId ?? null, at: Date.now() });
@@ -224,14 +237,29 @@ export function markCheckoutBegin(key: string, userId?: number) {
 
 /** 只有同一账户（或在登录前创建）的标记才算「本标签页刚发起的新购买」。 */
 export function isCheckoutBegin(key: string, userId: number): boolean {
-  const box = storage();
-  if (!box) return false;
-  const marker = readJson<Partial<BeginMarker>>(box, BEGIN_PREFIX + key);
+  const memory = memoryBegins.get(key);
+  if (memory && (memory.userId === null || memory.userId === undefined || memory.userId === userId)) {
+    return true;
+  }
+  const marker = storageBegin(key);
   if (!marker || typeof marker.at !== "number") return false;
   return marker.userId === null || marker.userId === undefined || marker.userId === userId;
 }
 
+/** 登录回跳后把登录前发起的标记绑定到当前账户，避免同一标签页换个账户仍被当成新购买。 */
+export function claimCheckoutBegin(key: string, userId: number) {
+  const memory = memoryBegins.get(key);
+  if (memory && (memory.userId === null || memory.userId === undefined)) memory.userId = userId;
+  const box = storage();
+  if (!box) return;
+  const marker = readJson<Partial<BeginMarker>>(box, BEGIN_PREFIX + key);
+  if (marker && (marker.userId === null || marker.userId === undefined)) {
+    writeJson(box, BEGIN_PREFIX + key, { ...marker, userId });
+  }
+}
+
 export function clearCheckoutBegin(key: string) {
+  memoryBegins.delete(key);
   const box = storage();
   if (box) remove(box, BEGIN_PREFIX + key);
 }

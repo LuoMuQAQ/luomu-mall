@@ -5,6 +5,7 @@ import { api, ApiError, message, newSubmissionKey, useResource } from "../../lib
 import { date, memberDiscount, memberTier, money, number } from "../../lib/format";
 import { AddressForm } from "./AddressForm";
 import {
+  claimCheckoutBegin,
   clearCheckoutBegin,
   clearCheckoutResume,
   clearPendingSubmission,
@@ -38,6 +39,7 @@ interface Quote {
   memberTier: MemberTier;
   couponCode: string | null;
   quoteToken?: string;
+  quoteExpiresAt?: string;
   address: SubmissionSnapshot["address"];
   items: (Pick<CartItem, "productId" | "title" | "coverUrl" | "specSummary" | "priceCents" | "quantity"> & {
     cartItemId: number | null;
@@ -151,6 +153,83 @@ function orderBody(payload: OrderPayload, submissionKey: string, quoteToken?: st
     : { ...common, skuId: payload.skuId, quantity: payload.quantity };
 }
 
+/** 比较地址正文时只取用户可见的六个字段，不用地址 ID 代替正文一致。 */
+function addressBody(address: SubmissionSnapshot["address"]): string {
+  return [
+    address.recipientName,
+    address.phone,
+    address.province,
+    address.city,
+    address.district,
+    address.detail,
+  ].map((value) => value.trim()).join("\u0000");
+}
+
+function AddressConfirmation({ address }: { address?: SubmissionSnapshot["address"] }) {
+  if (!address) {
+    return <p className="lm-muted">试算完成后显示本次报价的实际收货人、电话与完整地址。</p>;
+  }
+  return (
+    <div className="lm-confirm-address" aria-live="polite">
+      <p className="lm-confirm-person">
+        <strong>{address.recipientName}</strong>
+        <span>{address.phone}</span>
+      </p>
+      <p className="lm-confirm-lines">
+        {address.province} {address.city} {address.district}
+        <br />
+        {address.detail}
+      </p>
+    </div>
+  );
+}
+
+function SubmissionQueryPanel({
+  submissionKey,
+  lookup,
+  onQuery,
+  loginHref,
+}: {
+  submissionKey: string;
+  lookup: LookupState;
+  onQuery: () => void;
+  loginHref: string;
+}) {
+  const checking = lookup.status === "checking";
+  return (
+    <section className="lm-original-query" aria-label="查询原提交">
+      <div>
+        <strong>查询原提交</strong>
+        <p className="lm-muted">
+          提交标识 <code>{submissionKey}</code>。这里只读查询已创建的订单，不会补交原 POST、
+          不会改动购物袋、库存或优惠券。
+        </p>
+        {checking && (
+          <p className="lm-summary-note" role="status" aria-live="polite">
+            正在查询原提交是否已生成订单…
+          </p>
+        )}
+        {lookup.status === "missing" && (
+          <p className="lm-note-box" role="status">
+            暂未查到订单。原请求若仍在途中，可以稍后再次查询；订单一旦创建，查询会直接打开它。
+          </p>
+        )}
+        {lookup.status === "error" && <Feedback error={lookup.text} />}
+      </div>
+      <div className="lm-actions">
+        <button className="lm-btn compact" type="button" disabled={checking} onClick={onQuery}>
+          {checking ? "正在查询…" : lookup.status === "missing" ? "再次查询原提交" : "查询原提交"}
+        </button>
+        {lookup.status === "error" && lookup.auth && (
+          <Link className="lm-btn compact" to={loginHref}>
+            重新登录并继续查询
+          </Link>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function snapshotFromQuote(quote: Quote): SubmissionSnapshot {
   return {
     items: quote.items.map((item) => ({
@@ -259,6 +338,9 @@ function CheckoutContents({
   mode,
   submissionKey,
   resume,
+  lookup,
+  onQuerySubmission,
+  loginHref,
   onAmbiguous,
   onConflict,
   onConfirmed,
@@ -266,6 +348,9 @@ function CheckoutContents({
   mode: CheckoutMode;
   submissionKey: string;
   resume?: PendingSubmission;
+  lookup: LookupState;
+  onQuerySubmission: () => void;
+  loginHref: string;
   onAmbiguous: (attempt: PendingSubmission, reason: "ambiguous" | "auth") => void;
   onConflict: (attempt: PendingSubmission) => void;
   onConfirmed: (orderNo: string) => void;
@@ -293,6 +378,8 @@ function CheckoutContents({
   const [recoveryNote, setRecoveryNote] = useState("");
   const [orderError, setOrderError] = useState<{ message: string; code?: string }>();
   const [unavailableCoupons, setUnavailableCoupons] = useState<ReadonlySet<string>>(() => new Set());
+  const [addressAcknowledged, setAddressAcknowledged] = useState<string>();
+  const [clock, setClock] = useState(() => Date.now());
   const submitting = useRef(false);
   const recovering = useRef(false);
   const active = useRef(false);
@@ -421,6 +508,7 @@ function CheckoutContents({
         if (quoteSeq.current !== seq) return;
         setQuoteRecoveryError("");
         setRecoveryNote("");
+        setOrderError(undefined);
         if (data.couponCode) {
           setUnavailableCoupons((current) => {
             const key = data.couponCode!.toUpperCase();
@@ -478,6 +566,40 @@ function CheckoutContents({
   const unapplied = draft.trim() !== code;
   const displayQuote =
     !addressPending && !addressError && !unapplied && !quoteRecovery ? preview : undefined;
+  const quoteExpiresAt = displayQuote?.quoteExpiresAt
+    ? Date.parse(displayQuote.quoteExpiresAt)
+    : undefined;
+  const quoteExpired = Boolean(
+    quoteExpiresAt !== undefined && Number.isFinite(quoteExpiresAt) && clock >= quoteExpiresAt,
+  );
+  const quoteCredentialMissing = Boolean(displayQuote && !displayQuote.quoteToken);
+  // 地址 ID 相同不代表正文一致：最终确认内容以本次有效报价中的地址为准，
+  // 地址列表正文不同时要求用户明确核对后才能提交。
+  const quotedAddressBody = displayQuote ? addressBody(displayQuote.address) : undefined;
+  const listedAddressBody = selectedAddress ? addressBody(selectedAddress) : undefined;
+  const addressDrift = Boolean(
+    displayQuote && listedAddressBody && quotedAddressBody !== listedAddressBody,
+  );
+  const addressDriftKey = addressDrift ? `${addressId}:${quotedAddressBody}` : undefined;
+  const addressUnconfirmed = Boolean(
+    addressDriftKey && addressAcknowledged !== addressDriftKey,
+  );
+  const quoteBlockReason = quoteExpired
+    ? "本次报价已过期，请重新试算并确认最新金额后再提交。"
+    : quoteCredentialMissing
+      ? "本次试算没有返回报价凭据，不能提交。请重新试算后再确认。"
+      : "";
+
+  // 报价过期后立即关闭提交，并每秒刷新一次剩余判断，不依赖用户再次操作。
+  useEffect(() => {
+    const expiry = displayQuote?.quoteExpiresAt;
+    if (!expiry) return;
+    const at = Date.parse(expiry);
+    if (!Number.isFinite(at)) return;
+    setClock(Date.now());
+    const timer = globalThis.setInterval(() => setClock(Date.now()), 1000);
+    return () => globalThis.clearInterval(timer);
+  }, [displayQuote?.quoteExpiresAt]);
   const subtotal =
     quote?.lastSubtotal && quote.lastSubtotal.itemsKey === itemsKey
       ? quote.lastSubtotal.cents
@@ -490,6 +612,9 @@ function CheckoutContents({
   const locked = placing || quoteRecovery;
   const ready = Boolean(
     displayQuote &&
+      displayQuote.quoteToken &&
+      !quoteExpired &&
+      !addressUnconfirmed &&
       !locked &&
       !addingAddress &&
       !unapplied &&
@@ -499,7 +624,9 @@ function CheckoutContents({
 
   const errorText = addressError
     ? `收货地址刷新失败：${addressError}`
-    : quoteRecoveryError || (issue ? message(issue) : orderError?.message ?? "");
+    : quoteRecoveryError ||
+      quoteBlockReason ||
+      (issue ? message(issue) : orderError?.message ?? "");
 
   const statusReason = quoteRecovery
     ? "正在重新核对地址、购物袋并试算…"
@@ -529,6 +656,7 @@ function CheckoutContents({
 
   function chooseAddress(id: number) {
     setAddressChoice(id);
+    setAddressAcknowledged(undefined);
     setOrderError(undefined);
     setQuoteRecoveryError("");
     setRecoveryNote("");
@@ -633,6 +761,8 @@ function CheckoutContents({
       snapshot: snapshotFromQuote(displayQuote),
     };
     // 在请求发出前持久化，页面刷新、登录回跳或浏览器崩溃后仍能找回同一标识与原提交参数。
+    // 标记在提交尝试后即被消费：后退、刷新或复制链接不再被当成刚发起的新购买。
+    clearCheckoutBegin(submissionKey);
     writePendingSubmission(attempt);
     try {
       const order = await postOrder(payload, submissionKey, displayQuote.quoteToken);
@@ -682,13 +812,29 @@ function CheckoutContents({
   const primaryAction = () => void submit();
   const primaryLabel = placing
     ? "正在提交…"
-    : quoteRecovery || waiting || addressPending
-      ? "正在试算…"
-      : "提交订单";
+    : quoteBlockReason
+      ? "请重新试算"
+      : addressUnconfirmed
+        ? "请先确认收货信息"
+        : quoteRecovery || waiting || addressPending
+          ? "正在试算…"
+          : "提交订单";
   const primaryDisabled = !ready;
 
   if (!isDirect && (cart.loading || cart.error)) {
-    return <ResourceState loading={cart.loading} error={cart.error} retry={cart.reload} />;
+    return (
+      <div className="lm-checkout-main">
+        {resume && (
+          <SubmissionQueryPanel
+            submissionKey={submissionKey}
+            lookup={lookup}
+            onQuery={onQuerySubmission}
+            loginHref={loginHref}
+          />
+        )}
+        <ResourceState loading={cart.loading} error={cart.error} retry={cart.reload} />
+      </div>
+    );
   }
 
   if (!isDirect && (!cartItemIds || !cartItemIds.length || cartItemIds.length > 100)) {
@@ -706,12 +852,24 @@ function CheckoutContents({
       hint = "单笔订单最多选购 100 个商品条目，请回到购物车分开结算。";
     }
     return (
-      <Empty title={title}>
-        <p>{hint}</p>
-        <Link className="lm-btn primary" to="/cart">
-          返回购物车
-        </Link>
-      </Empty>
+      <>
+        {resume && (
+          <SubmissionQueryPanel
+            submissionKey={submissionKey}
+            lookup={lookup}
+            onQuery={onQuerySubmission}
+            loginHref={loginHref}
+          />
+        )}
+        <Empty title={title}>
+          <p>{hint}</p>
+          <div className="lm-actions">
+            <Link className="lm-btn primary" to="/cart">
+              返回购物车
+            </Link>
+          </div>
+        </Empty>
+      </>
     );
   }
 
@@ -724,7 +882,7 @@ function CheckoutContents({
         </p>
       )}
       <div className="lm-actions">
-        {(addressError || issue || quoteRecoveryError || orderError) && (
+        {(addressError || issue || quoteRecoveryError || orderError || quoteBlockReason) && (
           <button
             className="lm-btn compact"
             type="button"
@@ -748,9 +906,40 @@ function CheckoutContents({
     </div>
   ) : null;
 
+  const addressDriftNotice = addressUnconfirmed && displayQuote ? (
+    <div className="lm-addr-drift" role="alert">
+      <strong>收货地址已更新，请重新确认</strong>
+      <p>
+        地址列表中的正文与本次报价不一致。请核对上方实际收货人、电话和完整地址后，
+        再确认提交；提交时会以本次报价中的地址作为订单快照。
+      </p>
+      <button
+        className="lm-btn compact"
+        type="button"
+        disabled={locked}
+        onClick={() => {
+          setAddressAcknowledged(addressDriftKey ?? "");
+          setOrderError(undefined);
+          void addresses.reload();
+        }}
+      >
+        我已核对最新收货信息
+      </button>
+    </div>
+  ) : null;
+
   return (
     <div className="lm-commerce-grid">
       <div className="lm-checkout-main">
+        {resume && (
+          <SubmissionQueryPanel
+            submissionKey={submissionKey}
+            lookup={lookup}
+            onQuery={onQuerySubmission}
+            loginHref={loginHref}
+          />
+        )}
+
         {resume && (
           <section className="lm-resume-context" aria-labelledby="checkout-resume-heading">
             <strong id="checkout-resume-heading">正在继续一次未确认的提交</strong>
@@ -1064,6 +1253,15 @@ function CheckoutContents({
           </div>
         </dl>
 
+        <section className="lm-confirm-box" aria-labelledby="checkout-confirm-heading">
+          <h2 id="checkout-confirm-heading">收货信息（本次报价）</h2>
+          <AddressConfirmation address={displayQuote?.address} />
+          <p className="lm-summary-note">
+            提交时服务端会再次校验地址正文、商品规格与金额；发生任何变化都会拒绝旧报价并要求重新确认。
+          </p>
+          {addressDriftNotice}
+        </section>
+
         {recoveryActions}
 
         <button
@@ -1133,12 +1331,20 @@ function CheckoutContents({
           </button>
         </div>
 
-        {!showBreakdown && (statusReason || recoveryActions) && (
+        {displayQuote && (
+          <p className="lm-sticky-address">
+            <span>收货</span> {displayQuote.address.recipientName} · {displayQuote.address.phone} ·{" "}
+            {displayQuote.address.province} {displayQuote.address.city} {displayQuote.address.district}{" "}
+            {displayQuote.address.detail}
+          </p>
+        )}
+
+        {!showBreakdown && (statusReason || recoveryActions || addressDriftNotice) && (
           <div
-            className={errorText || recoveryNote ? "lm-sticky-reason is-error" : "lm-sticky-reason"}
-            role={errorText || recoveryNote ? "alert" : "status"}
+            className={errorText || recoveryNote || addressDriftNotice ? "lm-sticky-reason is-error" : "lm-sticky-reason"}
+            role={errorText || recoveryNote || addressDriftNotice ? "alert" : "status"}
           >
-            {recoveryActions || <p className="lm-sticky-reason-text">{statusReason}</p>}
+            {recoveryActions || addressDriftNotice || <p className="lm-sticky-reason-text">{statusReason}</p>}
           </div>
         )}
 
@@ -1177,6 +1383,8 @@ function CheckoutContents({
                 <dd>{displayQuote ? money(displayQuote.shippingFeeCents) : "—"}</dd>
               </div>
             </dl>
+            <AddressConfirmation address={displayQuote?.address} />
+            {addressDriftNotice}
             {recoveryActions}
             {!errorText && statusReason && (
               <p className="lm-summary-note" role="status">
@@ -1201,7 +1409,7 @@ function CheckoutSession({
   newlyCreated: boolean;
   onNewSubmission: () => void;
 }) {
-  const { user, couponResource, refreshCart } = useStore();
+  const { user, couponResource, refreshCart, loginHref } = useStore();
   const navigate = useNavigate();
   const userId = user!.id;
   const [initial] = useState(() => {
@@ -1229,23 +1437,33 @@ function CheckoutSession({
   );
   const active = useRef(true);
   const lookupSeq = useRef(0);
+  const lookupAbort = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
     active.current = true;
     return () => {
       active.current = false;
       lookupSeq.current++;
+      lookupAbort.current?.abort();
     };
   }, []);
 
+  // 只在真正进入试算时把「刚发起」标记绑定到当前账户；恢复和只读查单不消费它。
+  useEffect(() => {
+    if (stage === "checkout") claimCheckoutBegin(submissionKey, userId);
+  }, [stage, submissionKey, userId]);
+
   const querySubmission = useCallback(async () => {
     const seq = ++lookupSeq.current;
+    lookupAbort.current?.abort();
     const controller = new AbortController();
+    lookupAbort.current = controller;
     const timer = globalThis.setTimeout(() => controller.abort(), LOOKUP_TIMEOUT_MS);
     try {
       const result = await api<SubmissionLookup>(
         `/orders/submissions/${encodeURIComponent(submissionKey)}`,
-        { signal: controller.signal },
+        // 只读查询的 401 只在当前恢复界面处理，避免旧实例迟到的 401 注销另一个账户。
+        { signal: controller.signal, manualAuth: true },
       );
       if (!active.current || lookupSeq.current !== seq) return;
       clearCheckoutResume(submissionKey, userId);
@@ -1261,11 +1479,10 @@ function CheckoutSession({
       }
       setLookup({ status: "missing", checkedAt: new Date().toISOString() });
     } catch (error) {
-      const unauthorized = error instanceof ApiError && error.status === 401;
-      // 401 只表示本次查询未授权，不代表原提交结果已确定。先写入续查标记，
-      // 即使 api() 触发的登出立即卸载了本实例，原账户登录后仍会自动续查一次。
-      if (unauthorized) markCheckoutResume(submissionKey, userId);
+      // 离开页面、被新查询取代或账户实例已卸载时，旧响应不得写恢复记录或改变界面。
       if (!active.current || lookupSeq.current !== seq) return;
+      const unauthorized = error instanceof ApiError && error.status === 401;
+      if (unauthorized) markCheckoutResume(submissionKey, userId);
       if (unauthorized) {
         setLookup({
           status: "error",
@@ -1283,6 +1500,7 @@ function CheckoutSession({
       }
     } finally {
       globalThis.clearTimeout(timer);
+      if (lookupAbort.current === controller) lookupAbort.current = undefined;
     }
   }, [navigate, refreshCart, submissionKey, userId]);
 
@@ -1300,7 +1518,8 @@ function CheckoutSession({
     return urlMode;
   }, [pending, urlMode]);
 
-  const canContinue = Boolean(pending && effectiveMode);
+  // 「继续购买」只在当前一次查询明确返回无记录后开放；查询中、失败或 401 只提供重试/登录。
+  const canContinue = Boolean(pending && effectiveMode && lookup.status === "missing");
 
   function handleContinue() {
     if (!pending || !effectiveMode) return;
@@ -1419,6 +1638,11 @@ function CheckoutSession({
               {queryLabel}
             </button>
           )}
+          {lookup.status === "error" && lookup.auth && (
+            <Link className="lm-btn" to={loginHref}>
+              重新登录并继续查询
+            </Link>
+          )}
           {canContinue && (
             <button className="lm-btn" type="button" onClick={handleContinue}>
               继续购买（刷新并试算）
@@ -1480,6 +1704,9 @@ function CheckoutSession({
       mode={effectiveMode}
       submissionKey={submissionKey}
       resume={pending}
+      lookup={lookup}
+      onQuerySubmission={() => setLookup({ status: "checking" })}
+      loginHref={loginHref}
       onAmbiguous={handleAmbiguous}
       onConflict={handleConflict}
       onConfirmed={handleConfirmed}
