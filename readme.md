@@ -86,7 +86,7 @@ pnpm test:integration
 ## 版本管理
 
 - 主仓库 `origin`：[GitHub（公开）](https://github.com/LuoMuQAQ/luomu-mall)
-- 镜像 `gitee`：[Gitee（私有）](https://gitee.com/luomuqwq/luomu-mall)
+- 镜像 `gitee`：[Gitee（公开）](https://gitee.com/luomuqwq/luomu-mall)
 - 每完成一项改动（含文档），验证后提交 Git，并将同一提交推送到两个远程仓库。推送失败时记录失败的平台和原因，解决后补推。
 - 原始课件、报告模板和含真实密钥的配置不提交。
 
