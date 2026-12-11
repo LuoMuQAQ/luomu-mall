@@ -1,0 +1,1631 @@
+#!/usr/bin/env node
+/**
+ * 第六轮浏览器回归：隔离库 + 同一标签页/同一 SPA 实例内的迟到下单响应竞态。
+ *
+ * 运行前准备（见 README / round4 fault-injection.md）：
+ *   DB_NAME=luomu_mall_qa6 pnpm db:init
+ *   DB_NAME=luomu_mall_qa6 PORT=3106 MAIL_MODE=mock CHECKOUT_QUOTE_SECRET=... node server/src/index.ts
+ *   cd client && PORT=3106 pnpm exec vite --port 5186 --bypass-lock
+ *
+ * 运行：
+ *   node docs/qa/round6/browser-regression.mjs
+ *   node docs/qa/round6/browser-regression.mjs --only=P1-1-409,P1-2-B
+ *
+ * 脚本只写 QA_DB 指定的隔离库；拒绝在开发库 / 生产库上运行。
+ */
+import { execSync } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { randomUUID } from "node:crypto";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repo = resolve(here, "../../..");
+const outDir = here;
+const requireFromRepo = createRequire(join(repo, "package.json"));
+const requireFromServer = createRequire(join(repo, "server", "package.json"));
+
+try {
+  process.loadEnvFile(join(repo, ".env"));
+} catch {
+  /* 允许完全通过环境变量提供配置。 */
+}
+
+const WEB = process.env.QA_WEB ?? "http://127.0.0.1:5186";
+const apiOrigin = (process.env.QA_API ?? "http://127.0.0.1:3106").replace(/\/$/, "");
+const API = apiOrigin.endsWith("/api") ? apiOrigin : apiOrigin + "/api";
+const QA_DB = process.env.QA_DB ?? "luomu_mall_qa6";
+const DB_HOST = process.env.DB_HOST ?? "127.0.0.1";
+const DB_PORT = Number(process.env.DB_PORT ?? 3306);
+const DB_USER = process.env.DB_USER ?? "luomu_app";
+const DB_PASSWORD = process.env.DB_PASSWORD;
+const DB_PUBLIC_KEY = process.env.DB_SERVER_PUBLIC_KEY;
+const password = "QALuomu2026";
+const stamp = Date.now().toString(36);
+const only = new Set(
+  (process.argv.find((arg) => arg.startsWith("--only=")) ?? "")
+    .slice("--only=".length)
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean),
+);
+
+if (!DB_PASSWORD) throw new Error("缺少 DB_PASSWORD，无法连接隔离库。");
+if (!QA_DB || QA_DB === process.env.DB_NAME || QA_DB === process.env.DB_TEST_NAME) {
+  throw new Error(
+    `拒绝运行：QA_DB=${QA_DB} 必须是与 DB_NAME/DB_TEST_NAME 不同的隔离库（默认 luomu_mall_qa6）。`,
+  );
+}
+if (!/(qa\d|test)/i.test(QA_DB)) {
+  throw new Error(`拒绝运行：QA_DB=${QA_DB} 看起来不是隔离测试库。`);
+}
+
+const sql = requireFromServer("mysql2/promise");
+const { readFile } = await import("node:fs/promises");
+const publicKey = DB_PUBLIC_KEY ? await readFile(resolve(repo, DB_PUBLIC_KEY)) : undefined;
+const db = await sql.createConnection({
+  host: DB_HOST,
+  port: DB_PORT,
+  user: DB_USER,
+  password: DB_PASSWORD,
+  database: QA_DB,
+  charset: "utf8mb4_0900_ai_ci",
+  timezone: "Z",
+  serverPublicKey: publicKey,
+});
+
+function wait(ms) {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+}
+
+function deferred() {
+  let resolvePromise;
+  const promise = new Promise((resolvePromiseFn) => {
+    resolvePromise = resolvePromiseFn;
+  });
+  return { promise, resolve: resolvePromise };
+}
+
+async function waitFor(check, label, timeout = 20_000, interval = 100) {
+  const started = Date.now();
+  let lastError;
+  while (Date.now() - started < timeout) {
+    try {
+      const value = await check();
+      if (value) return value;
+    } catch (error) {
+      lastError = error;
+    }
+    await wait(interval);
+  }
+  throw new Error(`超时等待：${label}${lastError ? `（${lastError.message}）` : ""}`);
+}
+
+function assert(condition, text) {
+  if (!condition) throw new Error(`断言失败：${text}`);
+}
+
+function scenarioEnabled(id) {
+  return only.size === 0 || only.has(id);
+}
+
+async function rows(text, params = []) {
+  const [result] = await db.execute(text, params);
+  return result;
+}
+
+async function apiRequest(path, { method = "GET", body, cookie, headers } = {}) {
+  const response = await fetch(API + path, {
+    method,
+    headers: {
+      ...(cookie ? { Cookie: cookie } : {}),
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...headers,
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let data;
+  try {
+    data = text ? JSON.parse(text) : undefined;
+  } catch {
+    data = text;
+  }
+  const setCookies = response.headers.getSetCookie?.() ?? [];
+  const rawCookie = setCookies[0] ?? response.headers.get("set-cookie") ?? "";
+  return {
+    status: response.status,
+    data,
+    cookie: rawCookie ? rawCookie.split(";")[0] : undefined,
+  };
+}
+
+async function browserCookie(context) {
+  const cookies = await context.cookies(WEB);
+  return cookies.map((item) => `${item.name}=${item.value}`).join("; ");
+}
+
+async function pageUser(page) {
+  return page.evaluate(async () => {
+    const response = await fetch("/api/auth/me");
+    return {
+      status: response.status,
+      data: response.ok ? await response.json() : await response.json().catch(() => null),
+    };
+  });
+}
+
+async function pendingRecord(page, userId, key) {
+  return page.evaluate(
+    ([owner, submissionKey]) => {
+      const name = `luomu.checkout.submission.v2.${owner}.${submissionKey}`;
+      const raw = sessionStorage.getItem(name);
+      return raw ? JSON.parse(raw) : null;
+    },
+    [userId, key],
+  );
+}
+
+async function storageMarker(page, name) {
+  return page.evaluate((marker) => {
+    const raw = sessionStorage.getItem(marker);
+    return raw ? JSON.parse(raw) : null;
+  }, name);
+}
+
+async function setBeginMarker(page, key, userId) {
+  await page.evaluate(
+    ([submissionKey, owner]) => {
+      sessionStorage.setItem(
+        `luomu.checkout.begin.${submissionKey}`,
+        JSON.stringify({ userId: owner, at: Date.now() }),
+      );
+    },
+    [key, userId],
+  );
+}
+
+async function fillRemark(page, value) {
+  const details = page.locator(".lm-remark-details");
+  await details.waitFor({ state: "visible" });
+  const open = await details.evaluate((element) => element.hasAttribute("open"));
+  if (!open) await details.locator("summary").click();
+  const textarea = details.locator("textarea");
+  await textarea.fill(value);
+  assert((await textarea.inputValue()) === value, `备注应保存为 ${value}`);
+}
+
+function visibleSubmit(page) {
+  return page.locator(".lm-summary-submit:visible, .lm-sticky-submit:visible").first();
+}
+
+async function checkoutReady(page) {
+  const button = visibleSubmit(page);
+  await button.waitFor({ state: "visible", timeout: 20_000 });
+  await waitFor(() => button.isEnabled(), "结算提交按钮可用", 25_000);
+}
+
+async function submitCheckout(page) {
+  await visibleSubmit(page).click();
+}
+
+/**
+ * 页面内记录 POST /api/orders 的最终响应。迟到响应在 SPA 导航后不一定还能被
+ * Playwright 的 response 事件关联到页面，但旧实例自己的 fetch promise 会收到它。
+ */
+async function installFetchRecorder(page) {
+  await page.evaluate(() => {
+    if (window.__qaFetchWrapped) return;
+    window.__qaFetchWrapped = true;
+    window.__qaOrderResponses = [];
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.url;
+      const path = new URL(url, window.location.href).pathname;
+      const method = String(
+        init?.method ?? (typeof input === "object" ? input.method : "GET"),
+      ).toUpperCase();
+      if (path !== "/api/orders" || method !== "POST") return realFetch(input, init);
+      let submissionKey;
+      try {
+        submissionKey = JSON.parse(init?.body)?.submissionKey;
+      } catch {
+        submissionKey = undefined;
+      }
+      try {
+        const response = await realFetch(input, init);
+        const text = await response
+          .clone()
+          .text()
+          .catch(() => "");
+        window.__qaOrderResponses.push({
+          status: response.status,
+          text,
+          submissionKey,
+          at: Date.now(),
+        });
+        return response;
+      } catch (error) {
+        window.__qaOrderResponses.push({
+          error: error instanceof Error ? error.message : String(error),
+          submissionKey,
+          at: Date.now(),
+        });
+        throw error;
+      }
+    };
+  });
+}
+
+async function fetchOrderRecords(page) {
+  return page.evaluate(() => window.__qaOrderResponses ?? []);
+}
+
+async function waitFetchOrderRecord(page, key, predicate, label) {
+  return waitFor(
+    async () => {
+      const records = await fetchOrderRecords(page);
+      return records.find(
+        (record) => record.submissionKey === key && predicate(record),
+      );
+    },
+    label,
+    25_000,
+  );
+}
+
+async function openDirectCheckout(page, skuId, key, userId, quantity = 1) {
+  await page.goto(WEB + "/");
+  await setBeginMarker(page, key, userId);
+  await page.goto(
+    `${WEB}/checkout?skuId=${encodeURIComponent(skuId)}&quantity=${quantity}&submission=${encodeURIComponent(key)}`,
+  );
+  await checkoutReady(page);
+}
+
+async function backToCartAndReturn(page) {
+  await page.locator("a.lm-back-link").click();
+  await page.waitForURL((url) => url.pathname === "/cart");
+  await page.goBack();
+  await page.waitForURL((url) => url.pathname === "/checkout");
+  try {
+    await page.locator(".lm-recovery-card").waitFor({ state: "visible", timeout: 20_000 });
+  } catch {
+    const markers = await page.evaluate(() =>
+      Object.fromEntries(
+        Object.keys(sessionStorage)
+          .filter((name) => name.startsWith("luomu.checkout."))
+          .map((name) => [name, sessionStorage.getItem(name)]),
+      ),
+    );
+    const body = (await page.locator("body").innerText()).slice(0, 400);
+    throw new Error(
+      `返回结算后应进入恢复页，实际 url=${page.url()}；markers=${JSON.stringify(markers)}；body=${body}`,
+    );
+  }
+}
+
+async function queryAction(page) {
+  await page.locator(".lm-recovery-card").waitFor({ state: "visible", timeout: 15_000 });
+  const queryButton = page
+    .locator(".lm-recovery-actions button")
+    .filter({ hasText: /确认提交结果|再次查询|重新查询/ })
+    .first();
+  await queryButton.waitFor({ state: "visible", timeout: 15_000 });
+  await queryButton.click();
+}
+
+async function queryAndOpenOrder(page, orderNo) {
+  await queryAction(page);
+  await page.waitForURL((url) => url.pathname === `/orders/${orderNo}`, { timeout: 20_000 });
+}
+
+async function queryUntilMissing(page) {
+  await page.locator(".lm-recovery-card").waitFor({ state: "visible", timeout: 15_000 });
+  const queryButton = page
+    .locator(".lm-recovery-actions button")
+    .filter({ hasText: /确认提交结果|再次查询|重新查询/ })
+    .first();
+  await queryButton.waitFor({ state: "visible", timeout: 15_000 });
+  await queryButton.click();
+  const continueButton = page.locator('button:has-text("继续购买")').first();
+  await continueButton.waitFor({ state: "visible", timeout: 20_000 });
+  return continueButton;
+}
+
+async function continuePurchase(page) {
+  const button = page.locator('button:has-text("继续购买")').first();
+  await button.click();
+  await page.locator(".lm-resume-context").waitFor({ state: "visible", timeout: 15_000 });
+  await checkoutReady(page);
+}
+
+function watchPage(page, bucket) {
+  const pending = new WeakMap();
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    const entry = {
+      at: Date.now(),
+      method: request.method(),
+      path: url.pathname,
+      body: request.postDataJSON?.() ?? undefined,
+    };
+    pending.set(request, entry);
+    bucket.requests.push(entry);
+  });
+  page.on("response", (response) => {
+    const request = response.request();
+    const url = new URL(response.url());
+    const entry = pending.get(request) ?? {
+      at: Date.now(),
+      method: request.method(),
+      path: url.pathname,
+      body: request.postDataJSON?.() ?? undefined,
+    };
+    entry.status = response.status();
+    bucket.responses.push(entry);
+    if (url.pathname === "/api/orders" && request.method() === "POST") {
+      response
+        .json()
+        .then((body) => {
+          entry.data = body;
+        })
+        .catch(() => {
+          entry.data = undefined;
+        });
+    }
+    if (url.pathname === "/api/orders/preview" && request.method() === "POST") {
+      response
+        .json()
+        .then((body) => {
+          entry.data = body;
+          bucket.previews.push({ request: entry.body, response: body, status: response.status() });
+        })
+        .catch(() => {});
+    }
+  });
+  page.on("requestfailed", (request) => {
+    const url = new URL(request.url());
+    bucket.failed.push({
+      at: Date.now(),
+      method: request.method(),
+      path: url.pathname,
+      error: request.failure()?.errorText,
+    });
+  });
+  page.on("pageerror", (error) => {
+    bucket.pageErrors.push({ at: Date.now(), message: error.message });
+  });
+  page.on("console", (message) => {
+    if (message.type() === "error") bucket.consoleErrors.push({ at: Date.now(), text: message.text() });
+  });
+  return bucket;
+}
+
+function orderGate(queue, job = {}) {
+  const ready = deferred();
+  const release = deferred();
+  queue.push(async (route) => {
+    job.route = route;
+    job.request = route.request();
+    job.postData = route.request().postDataJSON();
+    ready.resolve();
+    const action = await release.promise;
+    job.action = action;
+    try {
+      if (action.type === "continue") return await route.continue();
+      if (action.type === "abort") return await route.abort("failed");
+      if (action.type === "fulfill") return await route.fulfill(action.response);
+      if (action.type === "proxy") {
+        // 先真实请求服务端并记录状态，再把同一响应交还给仍挂起的旧实例。
+        const response = await route.fetch();
+        job.serverStatus = response.status();
+        job.serverBody = await response.text();
+        return await route.fulfill({
+          status: job.serverStatus,
+          headers: response.headers(),
+          body: job.serverBody,
+        });
+      }
+      return await route.continue();
+    } catch (error) {
+      job.error = error instanceof Error ? error.message : String(error);
+      throw error;
+    }
+  });
+  return { ready: ready.promise, release: (action) => release.resolve(action), job };
+}
+
+async function installOrderRouter(page, state) {
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/orders" && request.method() === "POST") {
+      const gate = state.orderQueue.shift();
+      if (gate) return gate(route);
+    }
+    if (path === "/api/orders/preview" && request.method() === "POST" && state.previewHook) {
+      const hook = state.previewHook;
+      state.previewHook = null;
+      await hook();
+    }
+    return route.continue();
+  });
+}
+
+async function loginViaUi(page, user, redirect = "/") {
+  const target =
+    WEB + "/login" + (redirect && redirect !== "/" ? `?redirect=${encodeURIComponent(redirect)}` : "");
+  await page.goto(target);
+  await page.locator('input[name="email"]').waitFor({ state: "visible", timeout: 15_000 });
+  await page.locator('input[name="email"]').fill(user.email);
+  await page.locator('input[name="password"]').fill(user.password);
+  await page.locator('.lm-auth-form button.lm-btn.primary').click();
+  await waitFor(
+    async () => {
+      const chip = page.locator(".lm-user-chip");
+      return (await chip.count()) > 0 && (await chip.first().innerText()).includes(user.nickname);
+    },
+    `登录后显示 ${user.nickname}`,
+    20_000,
+  );
+}
+
+async function loginViaHeader(page, user) {
+  // SPA 登录：保留同标签页内旧结算实例仍挂起的请求及其回调。
+  await page.locator(".lm-auth-group a[href=\"/login\"]").click();
+  await page.waitForURL((url) => url.pathname === "/login", { timeout: 15_000 });
+  await page.locator('input[name="email"]').fill(user.email);
+  await page.locator('input[name="password"]').fill(user.password);
+  await page.locator('.lm-auth-form button.lm-btn.primary').click();
+  await waitFor(
+    async () => {
+      const chip = page.locator(".lm-user-chip");
+      return (await chip.count()) > 0 && (await chip.first().innerText()).includes(user.nickname);
+    },
+    `SPA 登录后显示 ${user.nickname}`,
+    20_000,
+  );
+}
+
+async function logoutViaUi(page) {
+  await page.locator('button[aria-label="展开账户菜单"]').click();
+  await page.locator('.lm-popover button:has-text("退出登录")').click();
+  await page.waitForURL((url) => url.pathname === "/", { timeout: 15_000 });
+  await page.locator(".lm-auth-group").waitFor({ state: "visible", timeout: 15_000 });
+}
+
+async function addCartItem(cookie, skuId, quantity) {
+  const result = await apiRequest("/cart/items", {
+    method: "POST",
+    body: { skuId, quantity },
+    cookie,
+  });
+  assert(result.status === 201, `加入购物袋应返回 201，实际 ${result.status}`);
+  return result.data;
+}
+
+async function businessByKey(userId, key) {
+  const [order] = await rows(
+    `SELECT o.id, o.order_no AS orderNo, o.status, o.buyer_remark AS buyerRemark,
+            o.address_snapshot_json AS addressSnapshot, o.coupon_code AS couponCode
+     FROM lm_order_submissions s JOIN lm_orders o ON o.id = s.order_id AND o.user_id = s.user_id
+     WHERE s.user_id = ? AND s.submission_key = ?`,
+    [userId, key],
+  );
+  if (!order) return { order: null };
+  const [items] = await rows(
+    "SELECT COUNT(*) AS total FROM lm_order_items WHERE order_id = ?",
+    [order.id],
+  );
+  const [events] = await rows(
+    "SELECT COUNT(*) AS total FROM lm_order_events WHERE order_id = ?",
+    [order.id],
+  );
+  const [submissions] = await rows(
+    "SELECT COUNT(*) AS total FROM lm_order_submissions WHERE user_id = ? AND submission_key = ?",
+    [userId, key],
+  );
+  return {
+    order,
+    items: items.total,
+    events: events.total,
+    submissions: submissions.total,
+  };
+}
+
+async function skuState(skuId) {
+  const [row] = await rows("SELECT stock, price_cents AS price, spec_summary AS spec FROM lm_product_skus WHERE id = ?", [skuId]);
+  return row;
+}
+
+async function couponState(code) {
+  const [row] = await rows("SELECT used_count AS used FROM lm_coupons WHERE code = ?", [code]);
+  return row;
+}
+
+async function cartCount(userId, skuId) {
+  const [row] = await rows("SELECT COUNT(*) AS total FROM lm_cart_items WHERE user_id = ? AND sku_id = ?", [userId, skuId]);
+  return row.total;
+}
+
+const report = {
+  stamp,
+  database: QA_DB,
+  api: API,
+  web: WEB,
+  startedAt: new Date().toISOString(),
+  fixtures: {},
+  scenarios: [],
+  consoleErrors: [],
+};
+let currentScenario;
+let browser;
+let context;
+let page;
+let bucket;
+let shared;
+let network;
+
+async function runScenario(id, title, fn) {
+  if (!scenarioEnabled(id)) return;
+  currentScenario = { id, title, status: "running", startedAt: new Date().toISOString(), checks: {} };
+  report.scenarios.push(currentScenario);
+  console.log(`\n[QA] ${id} ${title}`);
+  try {
+    await fn(currentScenario);
+    currentScenario.status = "passed";
+    console.log(`[QA] ${id} 通过`);
+  } catch (error) {
+    currentScenario.status = "failed";
+    currentScenario.error = error instanceof Error ? error.stack ?? error.message : String(error);
+    console.error(`[QA] ${id} 失败：`, error);
+    try {
+      await page.screenshot({ path: join(outDir, `failure-${id}.png`), fullPage: true });
+    } catch {
+      /* 页面可能已关闭。 */
+    }
+    throw error;
+  } finally {
+    currentScenario.finishedAt = new Date().toISOString();
+  }
+}
+
+function check(scenario, name, value) {
+  scenario.checks[name] = value;
+}
+
+async function main() {
+  const playwright = (() => {
+    const candidates = [process.env.PLAYWRIGHT_MODULE, "playwright", "playwright-core"];
+    for (const name of candidates) {
+      if (!name) continue;
+      try {
+        return requireFromRepo(name);
+      } catch {
+        /* 尝试下一个。 */
+      }
+    }
+    const globalRoot = execSync("npm root -g", { encoding: "utf8" }).trim();
+    return requireFromRepo(join(globalRoot, "@playwright", "cli", "node_modules", "playwright"));
+  })();
+  const chromium = playwright.chromium;
+
+  const chromePath =
+    process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe";
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+  } catch {
+    browser = await chromium.launch({ channel: "chrome", headless: true });
+  }
+  context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    locale: "zh-CN",
+    baseURL: WEB,
+  });
+  page = await context.newPage();
+  bucket = watchPage(page, { requests: [], responses: [], previews: [], failed: [], pageErrors: [], consoleErrors: [] });
+  network = { orderQueue: [], previewHook: null };
+  await installOrderRouter(page, network);
+
+  // ---- 隔离夹具 ----
+  const [category] = await rows("SELECT id FROM lm_categories WHERE parent_id IS NULL ORDER BY id LIMIT 1");
+  if (!category) throw new Error("隔离库缺少分类，请先执行 pnpm db:init。");
+  const productIds = {};
+  const skus = {};
+  const specBase = 24900;
+  const skuNames = [
+    "race409",
+    "raceQuery5xx",
+    "raceQueryAbort",
+    "old201",
+    "raceConcurrent",
+    "quoteChange",
+    "buyNow",
+    "storageBlocked",
+    "addressDrift",
+    "authOther",
+    "authSame",
+    "authReal401",
+    "normalCart",
+    "newTab",
+  ];
+  for (const [index, name] of skuNames.entries()) {
+    const spuCode = `QA6-${stamp}-${index}`;
+    const skuCode = `QA6-${stamp}-${index}-S`;
+    const product = await rows(
+      `INSERT INTO lm_products (spu_code, category_id, title, subtitle, brand, description, status, sales_count)
+       VALUES (?, ?, ?, ?, 'QA6', '隔离库第六轮浏览器回归夹具', 'ON_SALE', 50)`,
+      [spuCode, category.id, `QA6 夹具 ${name} ${stamp}`, `QA6 ${name}`],
+    );
+    const sku = await rows(
+      `INSERT INTO lm_product_skus
+       (product_id, sku_code, spec_json, spec_summary, price_cents, original_price_cents, cost_cents, stock, is_active)
+       VALUES (?, ?, ?, '原色 · 榉木', ?, ?, 1000, 200, TRUE)`,
+      [product.insertId, skuCode, JSON.stringify({ 颜色: "原色", 材质: "榉木" }), specBase, specBase],
+    );
+    productIds[name] = product.insertId;
+    skus[name] = {
+      name,
+      id: sku.insertId,
+      productId: product.insertId,
+      skuCode,
+      price: specBase,
+      stock: 200,
+    };
+  }
+  const couponCode = `QA6C-${stamp}`;
+  await rows(
+    `INSERT INTO lm_coupons
+     (code, title, discount_type, discount_value, min_order_cents, max_discount_cents,
+      total_quota, used_count, starts_at, ends_at, is_active)
+     VALUES (?, 'QA6 竞态测试券', 'FIXED', 700, 0, NULL, 100, 0,
+      NOW() - INTERVAL 1 DAY, NOW() + INTERVAL 1 DAY, TRUE)`,
+    [couponCode],
+  );
+  // 只保留本轮测试券可用，避免重复运行的优惠券卡片堆满结算页。
+  await rows("UPDATE lm_coupons SET is_active = FALSE WHERE code LIKE 'QA6C-%' AND code <> ?", [
+    couponCode,
+  ]);
+
+  const users = {};
+  for (const label of ["A", "B"]) {
+    const email = `qa6-${label.toLowerCase()}@luomu.demo`;
+    const nickname = `QA6 顾客 ${label}`;
+    let login = await apiRequest("/auth/login", {
+      method: "POST",
+      body: { email, password },
+    });
+    if (login.status !== 200) {
+      const register = await apiRequest("/auth/register", {
+        method: "POST",
+        body: { email, nickname, password },
+      });
+      assert(
+        register.status === 201 || register.status === 409,
+        `注册 ${label} 应返回 201/409，实际 ${register.status}`,
+      );
+      login = await apiRequest("/auth/login", {
+        method: "POST",
+        body: { email, password },
+      });
+    }
+    assert(login.status === 200 && login.cookie, `登录 ${label} 失败：${login.status}`);
+    users[label] = {
+      email,
+      nickname,
+      password,
+      id: login.data.id,
+      cookie: login.cookie,
+    };
+  }
+
+  const userA = users.A;
+  const userB = users.B;
+  // 同一隔离库重复运行时清理购物袋和漂移用临时地址，避免历史条目混入结算范围。
+  await rows("DELETE FROM lm_cart_items WHERE user_id IN (?, ?)", [userA.id, userB.id]);
+  await rows("DELETE FROM lm_addresses WHERE user_id IN (?, ?) AND is_default = FALSE", [
+    userA.id,
+    userB.id,
+  ]);
+  for (const [label, user] of Object.entries(users)) {
+    const listed = await apiRequest("/addresses", { cookie: user.cookie });
+    assert(listed.status === 200, `读取地址 ${label} 失败：${listed.status}`);
+    let address = listed.data.find((item) => Boolean(item.isDefault)) ?? listed.data[0];
+    if (!address) {
+      const saved = await apiRequest("/addresses", {
+        method: "POST",
+        body: {
+          recipientName: `QA6 顾客 ${label}`,
+          phone: "00000000000",
+          province: "测试省",
+          city: "测试市",
+          district: "测试区",
+          detail: `QA6 虚构地址 ${label} 1 号`,
+          isDefault: true,
+        },
+        cookie: user.cookie,
+      });
+      assert(saved.status === 201, `创建地址 ${label} 失败：${saved.status}`);
+      address = saved.data;
+    }
+    user.address = address;
+  }
+  report.fixtures = {
+    users: Object.fromEntries(
+      Object.entries(users).map(([label, user]) => [
+        label,
+        { id: user.id, email: user.email, nickname: user.nickname, addressId: user.address.id },
+      ]),
+    ),
+    skus: Object.fromEntries(Object.entries(skus).map(([name, sku]) => [name, { id: sku.id, productId: sku.productId, skuCode: sku.skuCode }])),
+    couponCode,
+    note: "所有账户、地址、商品、优惠券均为本轮隔离库虚构夹具。",
+  };
+
+  shared = { users, userA, userB, skus, productIds, couponCode, specBase };
+  await loginViaUi(page, userA);
+
+  // ---- P1-1 ----
+  await runScenario("P1-1-409", "旧 409 只能修改它所属的待确认记录", async (scenario) => {
+    const key = `qa6-409-${stamp}-${randomUUID()}`;
+    const sku = skus.race409;
+    const first = orderGate(network.orderQueue);
+    await openDirectCheckout(page, sku.id, key, userA.id);
+    await installFetchRecorder(page);
+    await submitCheckout(page);
+    await first.ready;
+    const firstBody = first.job.postData;
+    check(scenario, "firstPost", { submissionKey: firstBody.submissionKey, buyerRemark: firstBody.buyerRemark ?? null });
+
+    await backToCartAndReturn(page);
+    await queryUntilMissing(page);
+    const savedBefore = await pendingRecord(page, userA.id, key);
+    check(scenario, "recordBeforeNewAttempt", Boolean(savedBefore));
+    await continuePurchase(page);
+    const newRemark = `QA6 新备注-${stamp}`;
+    await fillRemark(page, newRemark);
+    check(scenario, "remarkInNewInstance", await page.locator(".lm-remark-details textarea").inputValue());
+
+    const second = orderGate(network.orderQueue);
+    await submitCheckout(page);
+    await second.ready;
+    check(scenario, "secondPostRemark", second.job.postData.buyerRemark);
+    await second.release({ type: "abort" });
+    await page.locator(".lm-recovery-card").waitFor({ state: "visible", timeout: 20_000 });
+    const recordAfterSecond = await pendingRecord(page, userA.id, key);
+    assert(recordAfterSecond, "第二次尝试的待确认记录应已保存");
+    assert(recordAfterSecond.payload.buyerRemark === newRemark, "新记录应保留第二次尝试的备注");
+    const secondAttemptId = recordAfterSecond.attemptId;
+    assert(secondAttemptId, "新记录应带有本次尝试身份");
+    check(scenario, "recordAfterSecondAttempt", {
+      buyerRemark: recordAfterSecond.payload.buyerRemark,
+      attemptId: secondAttemptId,
+      lastError: recordAfterSecond.lastError,
+    });
+
+    // 第一次请求的报价基于旧价格；第二次尝试后改价，释放第一次请求得到真实 409 QUOTE_CHANGED。
+    const nextPrice = sku.price + 1000;
+    await rows("UPDATE lm_product_skus SET price_cents = ? WHERE id = ?", [nextPrice, sku.id]);
+    const releasedAt = Date.now();
+    await first.release({ type: "proxy" });
+    await waitFor(() => first.job.serverStatus !== undefined, "第一次请求服务端落定", 25_000);
+    check(scenario, "firstServerResponse", {
+      status: first.job.serverStatus,
+      body: first.job.serverBody,
+    });
+    assert(first.job.serverStatus === 409, `服务端应返回 409，实际 ${first.job.serverStatus}`);
+    const conflictRecord = await waitFetchOrderRecord(
+      page,
+      key,
+      (record) => record.status === 409,
+      "旧结算实例收到 409",
+    );
+    const conflict = JSON.parse(conflictRecord.text);
+    await wait(500);
+    check(scenario, "firstResponse", {
+      status: conflictRecord.status,
+      data: conflict,
+      serverStatus: first.job.serverStatus,
+    });
+    assert(
+      conflict.code === "QUOTE_CHANGED",
+      `第一次请求应为 QUOTE_CHANGED，实际 ${conflict.code}`,
+    );
+    const recordAfterOld409 = await pendingRecord(page, userA.id, key);
+    assert(recordAfterOld409, "旧 409 到达后新记录不得被删除");
+    assert(
+      recordAfterOld409.attemptId === secondAttemptId,
+      "旧 409 不得改写新尝试的身份或内容",
+    );
+    assert(
+      recordAfterOld409.payload.buyerRemark === newRemark,
+      "旧 409 不得改写新尝试的备注",
+    );
+    check(scenario, "recordAfterOld409", {
+      buyerRemark: recordAfterOld409.payload.buyerRemark,
+      attemptId: recordAfterOld409.attemptId,
+      lastError: recordAfterOld409.lastError,
+    });
+    check(scenario, "pageAfterOld409", {
+      url: page.url(),
+      recoveryVisible: (await page.locator(".lm-recovery-card").count()) > 0,
+    });
+
+    // 刷新后仍能继续恢复，并在查询无记录后开放「继续购买」。
+    await page.reload();
+    await page.locator(".lm-recovery-card").waitFor({ state: "visible", timeout: 20_000 });
+    const details = page.locator(".lm-recovery-summary-box");
+    await details.locator("summary").click();
+    const summaryText = await details.innerText();
+    assert(summaryText.includes(newRemark), "刷新后的只读摘要应保留第二次尝试的备注");
+    const continueButton = await queryUntilMissing(page);
+    check(scenario, "afterRefresh", {
+      url: page.url(),
+      remarkVisible: summaryText.includes(newRemark),
+      continueVisible: await continueButton.isVisible(),
+      record: await pendingRecord(page, userA.id, key),
+    });
+    await page.screenshot({ path: join(outDir, "p1-1-old-409-keeps-new-record.png"), fullPage: true });
+    await rows("UPDATE lm_product_skus SET price_cents = ? WHERE id = ?", [sku.price, sku.id]);
+    check(scenario, "business", await businessByKey(userA.id, key));
+  });
+
+  for (const variant of [
+    { id: "P1-1-late-5xx", name: "raceQuery5xx", action: "fulfill" },
+    { id: "P1-1-late-network", name: "raceQueryAbort", action: "abort" },
+  ]) {
+    await runScenario(variant.id, `已解决的原单不被迟到的 ${variant.action} 重新变成待确认`, async (scenario) => {
+      const key = `qa6-resolved-${variant.name}-${stamp}-${randomUUID()}`;
+      const sku = skus[variant.name];
+      const gate = orderGate(network.orderQueue);
+      await openDirectCheckout(page, sku.id, key, userA.id);
+      await installFetchRecorder(page);
+      await submitCheckout(page);
+      await gate.ready;
+      const body = gate.job.postData;
+      const cookie = await browserCookie(context);
+      const created = await apiRequest("/orders", { method: "POST", body, cookie });
+      assert(created.status === 201, `独立创建真实订单应返回 201，实际 ${created.status}`);
+      const orderNo = created.data.orderNo;
+      check(scenario, "realOrder", { orderNo, status: created.status });
+
+      await backToCartAndReturn(page);
+      await queryAndOpenOrder(page, orderNo);
+      await page.locator(".lm-page-head, main").first().waitFor({ state: "visible" });
+      const recordAfterResolve = await pendingRecord(page, userA.id, key);
+      assert(recordAfterResolve === null, "只读查询打开原单后应清除待确认记录");
+      check(scenario, "recordAfterResolve", recordAfterResolve);
+
+      const releasedAt = Date.now();
+      await gate.release(
+        variant.action === "abort"
+          ? { type: "abort" }
+          : {
+              type: "fulfill",
+              response: {
+                status: 503,
+                contentType: "application/json",
+                body: JSON.stringify({ code: "INTERNAL_ERROR", error: "QA6 模拟迟到 5xx" }),
+              },
+            },
+      );
+      const lateRecord = await waitFetchOrderRecord(
+        page,
+        key,
+        (record) =>
+          variant.action === "abort" ? Boolean(record.error) : record.status === 503,
+        "旧结算实例收到迟到的失败",
+      );
+      await wait(500);
+      assert(page.url().endsWith(`/orders/${orderNo}`), "迟到的旧响应不得让页面离开当前订单");
+      assert((await pendingRecord(page, userA.id, key)) === null, "迟到的旧响应不得重建已清除的记录");
+      check(scenario, "afterLateResponse", {
+        url: page.url(),
+        record: await pendingRecord(page, userA.id, key),
+        lateClientResponse: lateRecord,
+        lateOrderRequests: bucket.responses.filter(
+          (entry) => entry.path === "/api/orders" && entry.at >= releasedAt,
+        ).length,
+      });
+      await page.screenshot({
+        path: join(outDir, `${variant.id.toLowerCase()}-stays-on-order.png`),
+        fullPage: true,
+      });
+      check(scenario, "business", await businessByKey(userA.id, key));
+    });
+  }
+
+  await runScenario("P1-1-old-201", "新实例仍在结算时，旧 201 不跳转也不清理新记录", async (scenario) => {
+    const key = `qa6-old201-${stamp}-${randomUUID()}`;
+    const sku = skus.old201;
+    const first = orderGate(network.orderQueue);
+    await openDirectCheckout(page, sku.id, key, userA.id);
+    await installFetchRecorder(page);
+    await submitCheckout(page);
+    await first.ready;
+    const firstBody = first.job.postData;
+
+    await backToCartAndReturn(page);
+    await queryUntilMissing(page);
+    await continuePurchase(page);
+    const newRemark = `QA6 旧 201 新备注-${stamp}`;
+    await fillRemark(page, newRemark);
+    const second = orderGate(network.orderQueue);
+    await submitCheckout(page);
+    await second.ready;
+    const recordBeforeOldSuccess = await pendingRecord(page, userA.id, key);
+    assert(recordBeforeOldSuccess, "第二次尝试的待确认记录应存在");
+    assert(recordBeforeOldSuccess.payload.buyerRemark === newRemark, "第二次尝试的备注应保存");
+    check(scenario, "recordBeforeOldSuccess", {
+      buyerRemark: recordBeforeOldSuccess.payload.buyerRemark,
+      attemptId: recordBeforeOldSuccess.attemptId,
+      submitLabel: await visibleSubmit(page).innerText(),
+      queryPanelVisible: (await page.locator(".lm-original-query").count()) > 0,
+    });
+
+    const releasedAt = Date.now();
+    await first.release({ type: "proxy" });
+    await waitFor(() => first.job.serverStatus !== undefined, "第一次请求服务端落定", 25_000);
+    const createdRecord = await waitFetchOrderRecord(
+      page,
+      key,
+      (record) => record.status === 200 || record.status === 201,
+      "旧结算实例收到成功响应",
+    );
+    const created = JSON.parse(createdRecord.text);
+    assert(createdRecord.status === 201, `第一次请求应返回 201，实际 ${createdRecord.status}`);
+    const orderNo = created.orderNo;
+    check(scenario, "firstResponse", {
+      serverStatus: first.job.serverStatus,
+      clientStatus: createdRecord.status,
+    });
+    await wait(600);
+    assert(page.url().includes("/checkout"), "旧实例的 201 不得让当前页面跳转");
+    const recordAfterOldSuccess = await pendingRecord(page, userA.id, key);
+    assert(recordAfterOldSuccess, "旧 201 不得清理新记录");
+    assert(
+      recordAfterOldSuccess.attemptId === recordBeforeOldSuccess.attemptId &&
+        recordAfterOldSuccess.payload.buyerRemark === newRemark,
+      "旧 201 不得覆盖新记录",
+    );
+    check(scenario, "afterOldSuccess", {
+      url: page.url(),
+      record: recordAfterOldSuccess,
+      submitLabel: await visibleSubmit(page).innerText(),
+      queryPanelVisible: (await page.locator(".lm-original-query").count()) > 0,
+      oldOrderNo: orderNo,
+      oldRequestSubmissionKey: firstBody.submissionKey,
+    });
+
+    // 当前页面仍在结算（第二次提交仍挂起）：直接从「查询原提交」只读打开原单。
+    const beforeQueryPosts = bucket.requests.filter(
+      (entry) => entry.path === "/api/orders" && entry.method === "POST",
+    ).length;
+    await page.locator(".lm-original-query button").first().click();
+    await page.waitForURL((url) => url.pathname === `/orders/${orderNo}`, { timeout: 20_000 });
+    const afterQueryPosts = bucket.requests.filter(
+      (entry) => entry.path === "/api/orders" && entry.method === "POST",
+    ).length;
+    assert(afterQueryPosts === beforeQueryPosts, "只读查询不得补发 POST /api/orders");
+    assert((await pendingRecord(page, userA.id, key)) === null, "查询打开原单后应清除记录");
+
+    // 查询已解决后才放行第二次尝试的丢失响应：不得重建记录或离开当前订单。
+    await second.release({ type: "abort" });
+    await waitFetchOrderRecord(
+      page,
+      key,
+      (record) => Boolean(record.error),
+      "第二次尝试收到丢失响应",
+    );
+    await wait(500);
+    assert(page.url().endsWith(`/orders/${orderNo}`), "查询后迟到的失败不得离开当前订单");
+    assert((await pendingRecord(page, userA.id, key)) === null, "查询后迟到的失败不得重建记录");
+    check(scenario, "recoveredByQuery", {
+      orderNo,
+      postsAfterQuery: afterQueryPosts - beforeQueryPosts,
+      url: page.url(),
+      recordAfterLateFailure: await pendingRecord(page, userA.id, key),
+    });
+    check(scenario, "business", await businessByKey(userA.id, key));
+    shared.old201Key = key;
+    shared.old201OrderNo = orderNo;
+    await page.screenshot({ path: join(outDir, "p1-1-old-201-recovered-order.png"), fullPage: true });
+  });
+
+  await runScenario("P1-1-concurrent", "同标识并发提交只落一笔订单且副作用各一次", async (scenario) => {
+    const cookie = await browserCookie(context);
+    await addCartItem(cookie, skus.raceConcurrent.id, 2);
+    await page.goto(WEB + "/cart");
+    const checkoutButton = page.locator('button:has-text("去结算")').first();
+    await checkoutButton.waitFor({ state: "visible", timeout: 20_000 });
+    await waitFor(() => checkoutButton.isEnabled(), "购物袋去结算可用", 20_000);
+    await checkoutButton.click();
+    await page.waitForURL((url) => url.pathname === "/checkout" && url.searchParams.has("submission"));
+    const key = new URL(page.url()).searchParams.get("submission");
+    await checkoutReady(page);
+
+    const codeInput = page.locator(".lm-code-form input");
+    await codeInput.fill(couponCode);
+    const couponPreview = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/orders/preview" &&
+        response.request().postDataJSON?.()?.couponCode === couponCode,
+      { timeout: 20_000 },
+    );
+    await page.locator('.lm-code-form button:has-text("使用")').click();
+    const previewResponse = await couponPreview;
+    const preview = await previewResponse.json();
+    assert(preview.couponDiscountCents === 700, "优惠券应减免 700 分");
+    await checkoutReady(page);
+
+    const gate = orderGate(network.orderQueue);
+    await installFetchRecorder(page);
+    await submitCheckout(page);
+    await gate.ready;
+    const body = gate.job.postData;
+    assert(body.couponCode === couponCode, "页面提交应携带优惠码");
+    assert(body.cartItemIds.length === 1, "购物袋提交应包含一个条目");
+
+    const nodePromise = apiRequest("/orders", { method: "POST", body, cookie });
+    await gate.release({ type: "proxy" });
+    await waitFor(() => gate.job.serverStatus !== undefined, "页面请求服务端落定", 25_000);
+    const [nodeResult, pageRecord] = await Promise.all([
+      nodePromise,
+      waitFetchOrderRecord(
+        page,
+        key,
+        (record) => record.status === 200 || record.status === 201,
+        "页面请求收到订单",
+      ),
+    ]);
+    const pageResult = { status: pageRecord.status, data: JSON.parse(pageRecord.text) };
+    assert(
+      [200, 201].includes(nodeResult.status) && [200, 201].includes(pageResult.status),
+      `两次同标识请求都应命中订单，实际 ${nodeResult.status}/${pageResult.status}`,
+    );
+    assert(
+      nodeResult.data.orderNo === pageResult.data.orderNo,
+      "两次请求必须返回同一订单号",
+    );
+    const orderNo = nodeResult.data.orderNo;
+    assert([nodeResult.status, pageResult.status].includes(201), "应恰有一次首次创建");
+    await page.waitForURL((url) => url.pathname === `/orders/${orderNo}`, { timeout: 20_000 });
+
+    const business = await businessByKey(userA.id, key);
+    const state = await skuState(skus.raceConcurrent.id);
+    const coupon = await couponState(couponCode);
+    const cart = await cartCount(userA.id, skus.raceConcurrent.id);
+    assert(business.items === 1, `订单明细只应有 1 行，实际 ${business.items}`);
+    assert(business.events === 1, `订单事件只应有 1 条，实际 ${business.events}`);
+    assert(business.submissions === 1, `提交记录只应有 1 条，实际 ${business.submissions}`);
+    assert(state.stock === 198, `库存应只扣 2，实际 ${state.stock}`);
+    assert(coupon.used === 1, `优惠券应只使用 1 次，实际 ${coupon.used}`);
+    assert(cart === 0, `购物袋条目应被消费，实际剩 ${cart}`);
+    check(scenario, "race", {
+      key,
+      orderNo,
+      statuses: [nodeResult.status, pageResult.status],
+      items: business.items,
+      events: business.events,
+      submissions: business.submissions,
+      stock: state.stock,
+      couponUsed: coupon.used,
+      cartRows: cart,
+    });
+    await page.screenshot({ path: join(outDir, "p1-1-concurrent-single-order.png"), fullPage: true });
+  });
+
+  // ---- P1-2 ----
+  await runScenario("P1-2-account-b", "旧账户的下单 401 不得注销当前账户 B", async (scenario) => {
+    const key = `qa6-auth-b-${stamp}-${randomUUID()}`;
+    const sku = skus.authOther;
+    const gate = orderGate(network.orderQueue);
+    await openDirectCheckout(page, sku.id, key, userA.id);
+    await installFetchRecorder(page);
+    await submitCheckout(page);
+    await gate.ready;
+    check(scenario, "heldARequest", { submissionKey: gate.job.postData.submissionKey });
+
+    await logoutViaUi(page);
+    await loginViaHeader(page, userB);
+    const meB = await pageUser(page);
+    assert(meB.status === 200 && meB.data.id === userB.id, "登录后 /auth/me 应为账户 B");
+    await page.locator(".lm-tool-link[href=\"/orders\"]").click();
+    await page.waitForURL((url) => url.pathname === "/orders", { timeout: 15_000 });
+    await page.locator("h1:has-text('我的订单')").waitFor({ state: "visible", timeout: 20_000 });
+    const recordA = await pendingRecord(page, userA.id, key);
+    assert(recordA, "账户 A 的待确认记录应保留");
+
+    const releasedAt = Date.now();
+    await gate.release({
+      type: "fulfill",
+      response: {
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({ code: "AUTH_REQUIRED", error: "QA6 模拟旧会话 401" }),
+      },
+    });
+    const lateB = await waitFetchOrderRecord(
+      page,
+      key,
+      (record) => record.status === 401,
+      "旧实例收到 401（账户 B 页面）",
+    );
+    await wait(700);
+    const meAfter = await pageUser(page);
+    assert(meAfter.status === 200 && meAfter.data.id === userB.id, "迟到的 A 401 不得影响 B 的会话");
+    assert(
+      (await page.locator(".lm-user-chip").innerText()).includes(userB.nickname),
+      "页头仍应显示账户 B",
+    );
+    assert(new URL(page.url()).pathname === "/orders", "迟到的 A 401 不得把 B 推到登录页");
+    assert((await pendingRecord(page, userA.id, key)) !== null, "A 的待确认记录不得被清除");
+    const headers = bucket.requests.filter((entry) => entry.at >= releasedAt);
+    check(scenario, "afterLateA401", {
+      meB: { status: meAfter.status, id: meAfter.data.id },
+      header: await page.locator(".lm-user-chip").innerText(),
+      url: page.url(),
+      aRecordStillThere: true,
+      requestCountAfterRelease: headers.length,
+      lateClientResponse: lateB,
+    });
+    await page.screenshot({ path: join(outDir, "p1-2-late-401-account-b-keeps-b.png"), fullPage: true });
+    await logoutViaUi(page);
+    await loginViaUi(page, userA);
+  });
+
+  await runScenario("P1-2-account-a-relogin", "同一账户退出后重新登录，旧会话 401 不影响新会话", async (scenario) => {
+    const key = `qa6-auth-a-${stamp}-${randomUUID()}`;
+    const sku = skus.authSame;
+    const gate = orderGate(network.orderQueue);
+    await openDirectCheckout(page, sku.id, key, userA.id);
+    await installFetchRecorder(page);
+    await submitCheckout(page);
+    await gate.ready;
+
+    await logoutViaUi(page);
+    await loginViaHeader(page, userA);
+    const meAfterLogin = await pageUser(page);
+    assert(meAfterLogin.status === 200 && meAfterLogin.data.id === userA.id, "重新登录后 /auth/me 应为账户 A");
+    const recordBefore = await pendingRecord(page, userA.id, key);
+    assert(recordBefore, "重新登录后原待确认记录应仍在");
+
+    const releasedAt = Date.now();
+    await gate.release({
+      type: "fulfill",
+      response: {
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({ code: "AUTH_REQUIRED", error: "QA6 模拟旧会话 401" }),
+      },
+    });
+    const lateA = await waitFetchOrderRecord(
+      page,
+      key,
+      (record) => record.status === 401,
+      "旧实例收到 401（同一账户新会话页面）",
+    );
+    await wait(700);
+    const meAfter = await pageUser(page);
+    assert(meAfter.status === 200 && meAfter.data.id === userA.id, "旧会话 401 不得注销新会话");
+    assert(
+      (await page.locator(".lm-user-chip").innerText()).includes(userA.nickname),
+      "页头应仍显示账户 A",
+    );
+    assert(new URL(page.url()).pathname === "/", "旧会话 401 不得触发额外跳转");
+    assert((await pendingRecord(page, userA.id, key)) !== null, "A 的待确认记录不得被清除");
+    check(scenario, "afterOld401", {
+      me: { status: meAfter.status, id: meAfter.data.id },
+      url: page.url(),
+      header: await page.locator(".lm-user-chip").innerText(),
+      recordStillThere: true,
+      requestsAfterRelease: bucket.requests.filter((entry) => entry.at >= releasedAt).length,
+      lateClientResponse: lateA,
+    });
+    await page.screenshot({ path: join(outDir, "p1-2-same-account-relogin-stays-logged-in.png"), fullPage: true });
+  });
+
+  await runScenario("P1-2-real-401", "当前会话真实失效后重新登录只通过 GET 恢复原单", async (scenario) => {
+    const key = `qa6-auth-real-${stamp}-${randomUUID()}`;
+    const sku = skus.authReal401;
+    await openDirectCheckout(page, sku.id, key, userA.id);
+    const preview = await waitFor(
+      () => bucket.previews.find((item) => item.request?.skuId === sku.id && item.response?.quoteToken),
+      "当前试算凭据",
+      20_000,
+    );
+    const cookie = await browserCookie(context);
+    const body = {
+      skuId: sku.id,
+      quantity: 1,
+      addressId: preview.request.addressId,
+      submissionKey: key,
+      quoteToken: preview.response.quoteToken,
+    };
+    const created = await apiRequest("/orders", { method: "POST", body, cookie });
+    assert(created.status === 201, `预置真实订单应返回 201，实际 ${created.status}`);
+    const orderNo = created.data.orderNo;
+    check(scenario, "preparedOrder", { orderNo });
+
+    // 用浏览器当前 Cookie 注销同一服务端会话：浏览器仍持旧 Cookie，下一次真实 POST 会得到 401。
+    const invalidated = await apiRequest("/auth/logout", { method: "POST", cookie });
+    assert(invalidated.status === 204, "注销浏览器会话应返回 204");
+    const meBeforeSubmit = await apiRequest("/auth/me", { cookie });
+    assert(meBeforeSubmit.status === 401, `旧 Cookie 应已失效，实际 ${meBeforeSubmit.status}`);
+
+    await installFetchRecorder(page);
+    await submitCheckout(page);
+    await page.locator(".lm-recovery-card").waitFor({ state: "visible", timeout: 20_000 });
+    const unauthorized = await waitFetchOrderRecord(
+      page,
+      key,
+      (record) => record.status === 401,
+      "真实 401 响应",
+    );
+    assert(unauthorized, "应收到服务端真实 401");
+    const record401 = await pendingRecord(page, userA.id, key);
+    assert(record401, "401 后应保留待确认记录");
+    const resumeMarker = await storageMarker(page, `luomu.checkout.resume.${key}`);
+    assert(resumeMarker, "401 后应写入恢复标记");
+    check(scenario, "afterReal401", {
+      status: unauthorized.status,
+      record: { buyerRemark: record401.payload.buyerRemark ?? null, lastError: record401.lastError },
+      resumeMarker,
+      url: page.url(),
+    });
+
+    const loginLink = page.locator('.lm-recovery-actions a:has-text("重新登录并继续查询")');
+    await loginLink.waitFor({ state: "visible", timeout: 15_000 });
+    await loginLink.click();
+    await page.waitForURL((url) => url.pathname === "/login");
+    await page.locator('input[name="email"]').fill(userA.email);
+    await page.locator('input[name="password"]').fill(password);
+    const postsBeforeLogin = bucket.requests.filter(
+      (entry) => entry.path === "/api/orders" && entry.method === "POST",
+    ).length;
+    await page.locator('.lm-auth-form button.lm-btn.primary').click();
+    await page.waitForURL((url) => url.pathname === `/orders/${orderNo}`, { timeout: 25_000 });
+    const postsAfterLogin = bucket.requests.filter(
+      (entry) => entry.path === "/api/orders" && entry.method === "POST",
+    ).length;
+    const getLookups = bucket.requests.filter(
+      (entry) =>
+        entry.path === `/api/orders/submissions/${key}` && entry.method === "GET",
+    ).length;
+    assert(
+      postsAfterLogin === postsBeforeLogin,
+      `登录回跳恢复只应发 GET，实际新增 ${postsAfterLogin - postsBeforeLogin} 次 POST`,
+    );
+    assert((await pendingRecord(page, userA.id, key)) === null, "恢复成功后应清除待确认记录");
+    check(scenario, "recoveredAfterRelogin", {
+      orderNo,
+      url: page.url(),
+      postsBeforeLogin,
+      postsAfterLogin,
+      getLookups,
+      recordCleared: true,
+    });
+    await page.screenshot({ path: join(outDir, "p1-2-real-401-recovered-order.png"), fullPage: true });
+  });
+
+  // ---- 第五轮回归 + 常规购买 ----
+  await runScenario("R5-quote-change", "当前报价变化后必须重新确认并再次提交", async (scenario) => {
+    const key = `qa6-quote-${stamp}-${randomUUID()}`;
+    const sku = skus.quoteChange;
+    await openDirectCheckout(page, sku.id, key, userA.id);
+    const before = await skuState(sku.id);
+    await rows(
+      "UPDATE lm_product_skus SET spec_summary = '墨黑 · 胡桃木', spec_json = ? WHERE id = ?",
+      [JSON.stringify({ 颜色: "墨黑", 材质: "胡桃木" }), sku.id],
+    );
+    const postsBefore = bucket.requests.filter(
+      (entry) => entry.path === "/api/orders" && entry.method === "POST",
+    ).length;
+    await submitCheckout(page);
+    const conflict = await waitFor(
+      () =>
+        bucket.responses.find(
+          (entry) =>
+            entry.path === "/api/orders" &&
+            entry.method === "POST" &&
+            entry.body?.submissionKey === key &&
+            entry.status === 409,
+        ),
+      "当前报价 409",
+      20_000,
+    );
+    assert(conflict.data?.code === "QUOTE_CHANGED", `应为 QUOTE_CHANGED，实际 ${conflict.data?.code}`);
+    const unchanged = await skuState(sku.id);
+    assert(unchanged.stock === before.stock, "失败尝试不得扣库存");
+    assert((await businessByKey(userA.id, key)).order === null, "失败尝试不得创建订单");
+    await waitFor(
+      async () => {
+        const text = await page.locator(".lm-checkout-items").innerText().catch(() => "");
+        return text.includes("墨黑") && (await visibleSubmit(page).isEnabled());
+      },
+      "最新规格与可提交状态",
+      25_000,
+    );
+    await submitCheckout(page);
+    await page.waitForURL((url) => url.pathname.startsWith("/orders/"), { timeout: 20_000 });
+    const orderNo = page.url().split("/").pop();
+    const order = await businessByKey(userA.id, key);
+    const [item] = await rows(
+      "SELECT spec_summary AS spec FROM lm_order_items WHERE order_id = ?",
+      [order.order.id],
+    );
+    const after = await skuState(sku.id);
+    const postsAfter = bucket.requests.filter(
+      (entry) => entry.path === "/api/orders" && entry.method === "POST",
+    ).length;
+    assert(item.spec === "墨黑 · 胡桃木", `订单应保存新规格，实际 ${item.spec}`);
+    assert(after.stock === before.stock - 1, "成功提交只应扣 1 件库存");
+    check(scenario, "quoteChange", {
+      key,
+      firstStatus: conflict.status,
+      firstCode: conflict.data.code,
+      stockBefore: before.stock,
+      stockAfterFailure: unchanged.stock,
+      stockAfterSuccess: after.stock,
+      orderNo,
+      orderSpec: item.spec,
+      orderPostsBefore: postsBefore,
+      orderPostsAfter: postsAfter,
+      orderPostsDuring: postsAfter - postsBefore,
+    });
+  });
+
+  await runScenario("R5-address-drift", "地址列表与报价正文不一致时先确认再下单", async (scenario) => {
+    const key = `qa6-address-${stamp}-${randomUUID()}`;
+    const sku = skus.addressDrift;
+    const original = {
+      recipientName: "QA6 地址旧正文",
+      phone: "00000000000",
+      province: "测试省",
+      city: "测试市",
+      district: "测试区",
+      detail: "QA6 虚构地址漂移旧正文 1 号",
+      isDefault: false,
+    };
+    const created = await apiRequest("/addresses", {
+      method: "POST",
+      body: original,
+      cookie: userA.cookie,
+    });
+    assert(created.status === 201, "创建漂移测试地址失败");
+    const address = created.data;
+    const updated = { ...original, recipientName: "QA6 地址新正文", detail: "QA6 虚构地址漂移新正文 2 号" };
+
+    await openDirectCheckout(page, sku.id, key, userA.id);
+    await page.locator(".lm-addr-option").first().waitFor({ state: "visible", timeout: 15_000 });
+    await wait(500);
+    let updatedInDb = false;
+    // 地址列表已经拿到旧正文；下一次试算前修改同一地址，报价将返回新正文。
+    network.previewHook = async () => {
+      if (updatedInDb) return;
+      await rows(
+        "UPDATE lm_addresses SET recipient_name = ?, detail = ? WHERE id = ?",
+        [updated.recipientName, updated.detail, address.id],
+      );
+      updatedInDb = true;
+    };
+    await page
+      .locator(".lm-addr-option")
+      .filter({ hasText: original.recipientName })
+      .locator('input[type="radio"]')
+      .check();
+    await page.locator(".lm-addr-drift").first().waitFor({ state: "visible", timeout: 20_000 });
+    const disabledBeforeAck = await visibleSubmit(page).isDisabled();
+    const confirmation = await page.locator(".lm-confirm-box").innerText();
+    assert(disabledBeforeAck, "地址正文漂移未确认时不得提交");
+    assert(confirmation.includes(updated.detail), "确认区应显示报价中的新地址");
+    check(scenario, "beforeAck", { disabledBeforeAck, confirmationIncludesNewAddress: true });
+
+    await page.locator('button:has-text("我已核对最新收货信息")').first().click();
+    await waitFor(() => visibleSubmit(page).isEnabled(), "核对后提交可用", 20_000);
+    await submitCheckout(page);
+    await page.waitForURL((url) => url.pathname.startsWith("/orders/"), { timeout: 20_000 });
+    const orderNo = page.url().split("/").pop();
+    const order = await businessByKey(userA.id, key);
+    const snapshot =
+      typeof order.order.addressSnapshot === "string"
+        ? JSON.parse(order.order.addressSnapshot)
+        : order.order.addressSnapshot;
+    assert(snapshot.recipientName === updated.recipientName, "订单快照应保存新收件人");
+    assert(snapshot.detail === updated.detail, "订单快照应保存新详细地址");
+    check(scenario, "order", {
+      orderNo,
+      snapshot: { recipientName: snapshot.recipientName, detail: snapshot.detail },
+    });
+    await page.screenshot({ path: join(outDir, "r5-address-drift-confirmed.png"), fullPage: true });
+  });
+
+  await runScenario("R5-storage-blocked", "禁用 sessionStorage 时仍可正常开始购买并提交", async (scenario) => {
+    const blockedContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      locale: "zh-CN",
+      baseURL: WEB,
+    });
+    await blockedContext.addInitScript(() => {
+      Object.defineProperty(window, "sessionStorage", {
+        get() {
+          throw new DOMException("QA6 sessionStorage blocked", "SecurityError");
+        },
+      });
+    });
+    const blockedPage = await blockedContext.newPage();
+    const blockedBucket = watchPage(blockedPage, {
+      requests: [],
+      responses: [],
+      previews: [],
+      failed: [],
+      pageErrors: [],
+      consoleErrors: [],
+    });
+    try {
+      await loginViaUi(blockedPage, userA);
+      await blockedPage.goto(`${WEB}/products/${skus.storageBlocked.productId}`);
+      const buyNow = blockedPage.locator('button:has-text("立即购买")');
+      await buyNow.waitFor({ state: "visible", timeout: 20_000 });
+      await waitFor(() => buyNow.isEnabled(), "立即购买可用", 20_000);
+      await buyNow.click();
+      await blockedPage.waitForURL((url) => url.pathname === "/checkout", { timeout: 20_000 });
+      const key = new URL(blockedPage.url()).searchParams.get("submission");
+      assert(key, "立即购买链接应携带 submissionKey");
+      assert(
+        (await blockedPage.locator(".lm-recovery-card").count()) === 0,
+        "禁用存储时从立即购买进入仍应是新购买，而不是恢复页",
+      );
+      await checkoutReady(blockedPage);
+      await submitCheckout(blockedPage);
+      await blockedPage.waitForURL((url) => url.pathname.startsWith("/orders/"), { timeout: 20_000 });
+      const orderNo = blockedPage.url().split("/").pop();
+      check(scenario, "blockedStorage", {
+        orderNo,
+        key,
+        recoveryVisible: 0,
+        postStatuses: blockedBucket.responses
+          .filter((entry) => entry.path === "/api/orders" && entry.method === "POST")
+          .map((entry) => entry.status),
+      });
+      await blockedPage.screenshot({ path: join(outDir, "r5-storage-blocked-checkout.png"), fullPage: true });
+    } finally {
+      await blockedContext.close();
+    }
+  });
+
+  await runScenario("R5-new-tab", "新标签页只凭原链接查询并打开已成立订单", async (scenario) => {
+    let key = shared.old201Key;
+    let orderNo = shared.old201OrderNo;
+    let sku = skus.old201;
+    if (!key || !orderNo) {
+      // 单独运行本场景时也要有真实订单：通过 API 用同一账户创建。
+      key = `qa6-newtab-${stamp}-${randomUUID()}`;
+      sku = skus.newTab;
+      const preview = await apiRequest("/orders/preview", {
+        method: "POST",
+        body: { skuId: sku.id, quantity: 1, addressId: userA.address.id },
+        cookie: userA.cookie,
+      });
+      assert(preview.status === 200, `预置试算失败：${preview.status}`);
+      const created = await apiRequest("/orders", {
+        method: "POST",
+        body: {
+          skuId: sku.id,
+          quantity: 1,
+          addressId: userA.address.id,
+          submissionKey: key,
+          quoteToken: preview.data.quoteToken,
+        },
+        cookie: userA.cookie,
+      });
+      assert(created.status === 201, `预置订单失败：${created.status}`);
+      orderNo = created.data.orderNo;
+      shared.old201Key = key;
+      shared.old201OrderNo = orderNo;
+    }
+    const tab = await context.newPage();
+    const tabBucket = watchPage(tab, {
+      requests: [],
+      responses: [],
+      previews: [],
+      failed: [],
+      pageErrors: [],
+      consoleErrors: [],
+    });
+    try {
+      await tab.goto(
+        `${WEB}/checkout?skuId=${sku.id}&quantity=1&submission=${encodeURIComponent(key)}`,
+      );
+      await tab.waitForURL((url) => url.pathname === `/orders/${orderNo}`, { timeout: 25_000 });
+      const posts = tabBucket.requests.filter(
+        (entry) => entry.path === "/api/orders" && entry.method === "POST",
+      );
+      assert(posts.length === 0, "只读恢复不得补发 POST /api/orders");
+      check(scenario, "newTab", {
+        orderNo,
+        url: tab.url(),
+        orderPosts: posts.length,
+        lookups: tabBucket.requests.filter(
+          (entry) => entry.path === `/api/orders/submissions/${key}` && entry.method === "GET",
+        ).length,
+      });
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await runScenario("R6-buy-now", "正常立即购买创建订单", async (scenario) => {
+    const postsBefore = bucket.requests.filter(
+      (entry) => entry.path === "/api/orders" && entry.method === "POST",
+    ).length;
+    await page.goto(`${WEB}/products/${skus.buyNow.productId}`);
+    const buyNow = page.locator('button:has-text("立即购买")');
+    await buyNow.waitFor({ state: "visible", timeout: 20_000 });
+    await waitFor(() => buyNow.isEnabled(), "立即购买可用", 20_000);
+    await buyNow.click();
+    await page.waitForURL((url) => url.pathname === "/checkout", { timeout: 20_000 });
+    const key = new URL(page.url()).searchParams.get("submission");
+    await checkoutReady(page);
+    await submitCheckout(page);
+    await page.waitForURL((url) => url.pathname.startsWith("/orders/"), { timeout: 20_000 });
+    const orderNo = page.url().split("/").pop();
+    const business = await businessByKey(userA.id, key);
+    const postsAfter = bucket.requests.filter(
+      (entry) => entry.path === "/api/orders" && entry.method === "POST",
+    ).length;
+    assert(business.order?.orderNo === orderNo, "立即购买应创建对应订单");
+    check(scenario, "buyNow", { orderNo, key, orderPostsDuring: postsAfter - postsBefore });
+  });
+
+  await runScenario("R6-cart", "正常购物袋结算消费条目并创建订单", async (scenario) => {
+    const postsBefore = bucket.requests.filter(
+      (entry) => entry.path === "/api/orders" && entry.method === "POST",
+    ).length;
+    const cookie = await browserCookie(context);
+    await addCartItem(cookie, skus.normalCart.id, 1);
+    await page.goto(WEB + "/cart");
+    const checkoutButton = page.locator('button:has-text("去结算")').first();
+    await checkoutButton.waitFor({ state: "visible", timeout: 20_000 });
+    await waitFor(() => checkoutButton.isEnabled(), "购物袋去结算可用", 20_000);
+    await checkoutButton.click();
+    await page.waitForURL((url) => url.pathname === "/checkout" && url.searchParams.has("submission"));
+    const key = new URL(page.url()).searchParams.get("submission");
+    await checkoutReady(page);
+    await submitCheckout(page);
+    await page.waitForURL((url) => url.pathname.startsWith("/orders/"), { timeout: 20_000 });
+    const orderNo = page.url().split("/").pop();
+    const business = await businessByKey(userA.id, key);
+    const postsAfter = bucket.requests.filter(
+      (entry) => entry.path === "/api/orders" && entry.method === "POST",
+    ).length;
+    assert(business.order?.orderNo === orderNo, "购物袋结算应创建对应订单");
+    assert((await cartCount(userA.id, skus.normalCart.id)) === 0, "购物袋条目应被消费");
+    check(scenario, "cart", { orderNo, key, orderPostsDuring: postsAfter - postsBefore });
+  });
+
+}
+
+try {
+  await main();
+  report.status = "passed";
+} catch (error) {
+  report.status = "failed";
+  report.error = error instanceof Error ? error.stack ?? error.message : String(error);
+  console.error(error);
+} finally {
+  report.finishedAt = new Date().toISOString();
+  report.consoleErrors = [...new Set([...(bucket?.consoleErrors ?? []).map((item) => item.text)])];
+  try {
+    await mkdir(outDir, { recursive: true });
+    await writeFile(join(outDir, "browser-report.json"), JSON.stringify(report, null, 2), "utf8");
+  } catch (error) {
+    console.error("写入报告失败", error);
+  }
+  await db.end().catch(() => {});
+  await browser?.close().catch(() => {});
+}
+
+if (report.status !== "passed") process.exitCode = 1;

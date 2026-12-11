@@ -56,6 +56,8 @@ export interface SubmissionSnapshot {
 export interface PendingSubmission {
   key: string;
   userId: number;
+  /** 写入这条记录的前端提交尝试；旧版本恢复记录可能没有。 */
+  attemptId?: string;
   payload: OrderPayload;
   createdAt: string;
   lastError?: string;
@@ -158,6 +160,7 @@ function parsePending(raw: unknown, key: string): PendingSubmission | undefined 
   return {
     key,
     userId: value.userId,
+    attemptId: typeof value.attemptId === "string" ? value.attemptId : undefined,
     payload: value.payload,
     createdAt: typeof value.createdAt === "string" ? value.createdAt : new Date(0).toISOString(),
     lastError: typeof value.lastError === "string" ? value.lastError : undefined,
@@ -209,6 +212,18 @@ export function writePendingSubmission(value: PendingSubmission) {
   const box = storage();
   if (!box) return;
   writeJson(box, ownKey(value.userId, value.key), value);
+}
+
+/**
+ * 恢复记录是否仍由指定的前端尝试写入。记录已被新尝试覆盖、已被只读查询确认清除，
+ * 或存储不可用时均返回 false；迟到的回调据此禁止更新或重建记录。
+ */
+export function pendingSubmissionBelongsTo(
+  key: string,
+  userId: number,
+  attemptId: string,
+): boolean {
+  return readPendingSubmission(key, userId)?.attemptId === attemptId;
 }
 
 /** 只清除当前账户的记录；省略 userId 时用于调用方已经验证归属的场景。 */

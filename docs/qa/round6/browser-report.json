@@ -1,0 +1,587 @@
+{
+  "stamp": "mxj1wuqw",
+  "database": "luomu_mall_qa6",
+  "api": "http://127.0.0.1:3106/api",
+  "web": "http://127.0.0.1:5186",
+  "startedAt": "2026-12-11T13:58:17.095Z",
+  "fixtures": {
+    "users": {
+      "A": {
+        "id": 25,
+        "email": "qa6-a@luomu.demo",
+        "nickname": "QA6 顾客 A",
+        "addressId": 86
+      },
+      "B": {
+        "id": 26,
+        "email": "qa6-b@luomu.demo",
+        "nickname": "QA6 顾客 B",
+        "addressId": 87
+      }
+    },
+    "skus": {
+      "race409": {
+        "id": 610,
+        "productId": 579,
+        "skuCode": "QA6-mxj1wuqw-0-S"
+      },
+      "raceQuery5xx": {
+        "id": 611,
+        "productId": 580,
+        "skuCode": "QA6-mxj1wuqw-1-S"
+      },
+      "raceQueryAbort": {
+        "id": 612,
+        "productId": 581,
+        "skuCode": "QA6-mxj1wuqw-2-S"
+      },
+      "old201": {
+        "id": 613,
+        "productId": 582,
+        "skuCode": "QA6-mxj1wuqw-3-S"
+      },
+      "raceConcurrent": {
+        "id": 614,
+        "productId": 583,
+        "skuCode": "QA6-mxj1wuqw-4-S"
+      },
+      "quoteChange": {
+        "id": 615,
+        "productId": 584,
+        "skuCode": "QA6-mxj1wuqw-5-S"
+      },
+      "buyNow": {
+        "id": 616,
+        "productId": 585,
+        "skuCode": "QA6-mxj1wuqw-6-S"
+      },
+      "storageBlocked": {
+        "id": 617,
+        "productId": 586,
+        "skuCode": "QA6-mxj1wuqw-7-S"
+      },
+      "addressDrift": {
+        "id": 618,
+        "productId": 587,
+        "skuCode": "QA6-mxj1wuqw-8-S"
+      },
+      "authOther": {
+        "id": 619,
+        "productId": 588,
+        "skuCode": "QA6-mxj1wuqw-9-S"
+      },
+      "authSame": {
+        "id": 620,
+        "productId": 589,
+        "skuCode": "QA6-mxj1wuqw-10-S"
+      },
+      "authReal401": {
+        "id": 621,
+        "productId": 590,
+        "skuCode": "QA6-mxj1wuqw-11-S"
+      },
+      "normalCart": {
+        "id": 622,
+        "productId": 591,
+        "skuCode": "QA6-mxj1wuqw-12-S"
+      },
+      "newTab": {
+        "id": 623,
+        "productId": 592,
+        "skuCode": "QA6-mxj1wuqw-13-S"
+      }
+    },
+    "couponCode": "QA6C-mxj1wuqw",
+    "note": "所有账户、地址、商品、优惠券均为本轮隔离库虚构夹具。"
+  },
+  "scenarios": [
+    {
+      "id": "P1-1-409",
+      "title": "旧 409 只能修改它所属的待确认记录",
+      "status": "passed",
+      "startedAt": "2026-12-11T13:58:19.238Z",
+      "checks": {
+        "firstPost": {
+          "submissionKey": "qa6-409-mxj1wuqw-bef427dc-4cbb-4f14-b246-49ce6b18f764",
+          "buyerRemark": null
+        },
+        "recordBeforeNewAttempt": true,
+        "remarkInNewInstance": "QA6 新备注-mxj1wuqw",
+        "secondPostRemark": "QA6 新备注-mxj1wuqw",
+        "recordAfterSecondAttempt": {
+          "buyerRemark": "QA6 新备注-mxj1wuqw",
+          "attemptId": "f13f98f9-5ec4-4eb9-bd93-0525c1b365b8",
+          "lastError": "网络连接中断，未能确认订单是否已创建。"
+        },
+        "firstServerResponse": {
+          "status": 409,
+          "body": "{\"code\":\"QUOTE_CHANGED\",\"error\":\"商品名称、规格、件数、收货地址、价格或优惠已发生变化，请核对最新试算结果后再次确认提交。\"}"
+        },
+        "firstResponse": {
+          "status": 409,
+          "data": {
+            "code": "QUOTE_CHANGED",
+            "error": "商品名称、规格、件数、收货地址、价格或优惠已发生变化，请核对最新试算结果后再次确认提交。"
+          },
+          "serverStatus": 409
+        },
+        "recordAfterOld409": {
+          "buyerRemark": "QA6 新备注-mxj1wuqw",
+          "attemptId": "f13f98f9-5ec4-4eb9-bd93-0525c1b365b8",
+          "lastError": "网络连接中断，未能确认订单是否已创建。"
+        },
+        "pageAfterOld409": {
+          "url": "http://127.0.0.1:5186/checkout?skuId=610&quantity=1&submission=qa6-409-mxj1wuqw-bef427dc-4cbb-4f14-b246-49ce6b18f764",
+          "recoveryVisible": true
+        },
+        "afterRefresh": {
+          "url": "http://127.0.0.1:5186/checkout?skuId=610&quantity=1&submission=qa6-409-mxj1wuqw-bef427dc-4cbb-4f14-b246-49ce6b18f764",
+          "remarkVisible": true,
+          "continueVisible": true,
+          "record": {
+            "key": "qa6-409-mxj1wuqw-bef427dc-4cbb-4f14-b246-49ce6b18f764",
+            "userId": 25,
+            "attemptId": "f13f98f9-5ec4-4eb9-bd93-0525c1b365b8",
+            "payload": {
+              "kind": "direct",
+              "skuId": 610,
+              "quantity": 1,
+              "addressId": 86,
+              "buyerRemark": "QA6 新备注-mxj1wuqw"
+            },
+            "createdAt": "2026-12-11T13:58:20.621Z",
+            "snapshot": {
+              "items": [
+                {
+                  "title": "QA6 夹具 race409 mxj1wuqw",
+                  "specSummary": "原色 · 榉木",
+                  "quantity": 1,
+                  "priceCents": 24900,
+                  "subtotalCents": 24900
+                }
+              ],
+              "address": {
+                "recipientName": "QA6 顾客 A",
+                "phone": "00000000000",
+                "province": "测试省",
+                "city": "测试市",
+                "district": "测试区",
+                "detail": "QA6 虚构地址 A 1 号"
+              },
+              "couponCode": null,
+              "subtotalCents": 24900,
+              "couponDiscountCents": 0,
+              "memberDiscountCents": 0,
+              "shippingFeeCents": 0,
+              "payableAmountCents": 24900,
+              "createdAt": "2026-12-11T13:58:20.621Z"
+            },
+            "lastError": "网络连接中断，未能确认订单是否已创建。"
+          }
+        },
+        "business": {
+          "order": null
+        }
+      },
+      "finishedAt": "2026-12-11T13:58:22.342Z"
+    },
+    {
+      "id": "P1-1-late-5xx",
+      "title": "已解决的原单不被迟到的 fulfill 重新变成待确认",
+      "status": "passed",
+      "startedAt": "2026-12-11T13:58:22.342Z",
+      "checks": {
+        "realOrder": {
+          "orderNo": "LM240E1211959E532D75CAC657",
+          "status": 201
+        },
+        "recordAfterResolve": null,
+        "afterLateResponse": {
+          "url": "http://127.0.0.1:5186/orders/LM240E1211959E532D75CAC657",
+          "record": null,
+          "lateClientResponse": {
+            "status": 503,
+            "text": "{\"code\":\"INTERNAL_ERROR\",\"error\":\"QA6 模拟迟到 5xx\"}",
+            "submissionKey": "qa6-resolved-raceQuery5xx-mxj1wuqw-267b1698-7a8d-415c-931d-af8a4901e03e",
+            "at": 1796997503492
+          },
+          "lateOrderRequests": 0
+        },
+        "business": {
+          "order": {
+            "id": 111,
+            "orderNo": "LM240E1211959E532D75CAC657",
+            "status": "PENDING_PAYMENT",
+            "buyerRemark": null,
+            "addressSnapshot": {
+              "city": "测试市",
+              "phone": "00000000000",
+              "detail": "QA6 虚构地址 A 1 号",
+              "district": "测试区",
+              "province": "测试省",
+              "recipientName": "QA6 顾客 A"
+            },
+            "couponCode": null
+          },
+          "items": 1,
+          "events": 1,
+          "submissions": 1
+        }
+      },
+      "finishedAt": "2026-12-11T13:58:24.169Z"
+    },
+    {
+      "id": "P1-1-late-network",
+      "title": "已解决的原单不被迟到的 abort 重新变成待确认",
+      "status": "passed",
+      "startedAt": "2026-12-11T13:58:24.169Z",
+      "checks": {
+        "realOrder": {
+          "orderNo": "LM3918A30A4590E4EE85C5D4CD",
+          "status": 201
+        },
+        "recordAfterResolve": null,
+        "afterLateResponse": {
+          "url": "http://127.0.0.1:5186/orders/LM3918A30A4590E4EE85C5D4CD",
+          "record": null,
+          "lateClientResponse": {
+            "error": "Failed to fetch",
+            "submissionKey": "qa6-resolved-raceQueryAbort-mxj1wuqw-23f92d7d-263d-4d31-8ae3-cdc169a6273f",
+            "at": 1796997505278
+          },
+          "lateOrderRequests": 0
+        },
+        "business": {
+          "order": {
+            "id": 112,
+            "orderNo": "LM3918A30A4590E4EE85C5D4CD",
+            "status": "PENDING_PAYMENT",
+            "buyerRemark": null,
+            "addressSnapshot": {
+              "city": "测试市",
+              "phone": "00000000000",
+              "detail": "QA6 虚构地址 A 1 号",
+              "district": "测试区",
+              "province": "测试省",
+              "recipientName": "QA6 顾客 A"
+            },
+            "couponCode": null
+          },
+          "items": 1,
+          "events": 1,
+          "submissions": 1
+        }
+      },
+      "finishedAt": "2026-12-11T13:58:25.851Z"
+    },
+    {
+      "id": "P1-1-old-201",
+      "title": "新实例仍在结算时，旧 201 不跳转也不清理新记录",
+      "status": "passed",
+      "startedAt": "2026-12-11T13:58:25.851Z",
+      "checks": {
+        "recordBeforeOldSuccess": {
+          "buyerRemark": "QA6 旧 201 新备注-mxj1wuqw",
+          "attemptId": "06071329-8dd1-42e0-a46c-5b42a916c696",
+          "submitLabel": "正在提交…",
+          "queryPanelVisible": true
+        },
+        "firstResponse": {
+          "serverStatus": 201,
+          "clientStatus": 201
+        },
+        "afterOldSuccess": {
+          "url": "http://127.0.0.1:5186/checkout?skuId=613&quantity=1&submission=qa6-old201-mxj1wuqw-e4fe6a9b-1af8-4b59-9caf-b0bd55b80924",
+          "record": {
+            "key": "qa6-old201-mxj1wuqw-e4fe6a9b-1af8-4b59-9caf-b0bd55b80924",
+            "userId": 25,
+            "attemptId": "06071329-8dd1-42e0-a46c-5b42a916c696",
+            "payload": {
+              "kind": "direct",
+              "skuId": 613,
+              "quantity": 1,
+              "addressId": 86,
+              "buyerRemark": "QA6 旧 201 新备注-mxj1wuqw"
+            },
+            "createdAt": "2026-12-11T13:58:27.099Z",
+            "snapshot": {
+              "items": [
+                {
+                  "title": "QA6 夹具 old201 mxj1wuqw",
+                  "specSummary": "原色 · 榉木",
+                  "quantity": 1,
+                  "priceCents": 24900,
+                  "subtotalCents": 24900
+                }
+              ],
+              "address": {
+                "recipientName": "QA6 顾客 A",
+                "phone": "00000000000",
+                "province": "测试省",
+                "city": "测试市",
+                "district": "测试区",
+                "detail": "QA6 虚构地址 A 1 号"
+              },
+              "couponCode": null,
+              "subtotalCents": 24900,
+              "couponDiscountCents": 0,
+              "memberDiscountCents": 0,
+              "shippingFeeCents": 0,
+              "payableAmountCents": 24900,
+              "createdAt": "2026-12-11T13:58:27.099Z"
+            }
+          },
+          "submitLabel": "正在提交…",
+          "queryPanelVisible": true,
+          "oldOrderNo": "LM9EBA66425D2B1B9623CD7E4E",
+          "oldRequestSubmissionKey": "qa6-old201-mxj1wuqw-e4fe6a9b-1af8-4b59-9caf-b0bd55b80924"
+        },
+        "recoveredByQuery": {
+          "orderNo": "LM9EBA66425D2B1B9623CD7E4E",
+          "postsAfterQuery": 0,
+          "url": "http://127.0.0.1:5186/orders/LM9EBA66425D2B1B9623CD7E4E",
+          "recordAfterLateFailure": null
+        },
+        "business": {
+          "order": {
+            "id": 113,
+            "orderNo": "LM9EBA66425D2B1B9623CD7E4E",
+            "status": "PENDING_PAYMENT",
+            "buyerRemark": null,
+            "addressSnapshot": {
+              "city": "测试市",
+              "phone": "00000000000",
+              "detail": "QA6 虚构地址 A 1 号",
+              "district": "测试区",
+              "province": "测试省",
+              "recipientName": "QA6 顾客 A"
+            },
+            "couponCode": null
+          },
+          "items": 1,
+          "events": 1,
+          "submissions": 1
+        }
+      },
+      "finishedAt": "2026-12-11T13:58:28.535Z"
+    },
+    {
+      "id": "P1-1-concurrent",
+      "title": "同标识并发提交只落一笔订单且副作用各一次",
+      "status": "passed",
+      "startedAt": "2026-12-11T13:58:28.535Z",
+      "checks": {
+        "race": {
+          "key": "fcbe691d-827d-48da-ab53-c06f9e32a6d3",
+          "orderNo": "LMEB0118DDA85854BA1988E4C1",
+          "statuses": [
+            201,
+            200
+          ],
+          "items": 1,
+          "events": 1,
+          "submissions": 1,
+          "stock": 198,
+          "couponUsed": 1,
+          "cartRows": 0
+        }
+      },
+      "finishedAt": "2026-12-11T13:58:29.967Z"
+    },
+    {
+      "id": "P1-2-account-b",
+      "title": "旧账户的下单 401 不得注销当前账户 B",
+      "status": "passed",
+      "startedAt": "2026-12-11T13:58:29.967Z",
+      "checks": {
+        "heldARequest": {
+          "submissionKey": "qa6-auth-b-mxj1wuqw-c4aa2e40-2126-4ba8-85f0-1e04a4646ed4"
+        },
+        "afterLateA401": {
+          "meB": {
+            "status": 200,
+            "id": 26
+          },
+          "header": "QA6 顾客 B\n青铜",
+          "url": "http://127.0.0.1:5186/orders",
+          "aRecordStillThere": true,
+          "requestCountAfterRelease": 1,
+          "lateClientResponse": {
+            "status": 401,
+            "text": "{\"code\":\"AUTH_REQUIRED\",\"error\":\"QA6 模拟旧会话 401\"}",
+            "submissionKey": "qa6-auth-b-mxj1wuqw-c4aa2e40-2126-4ba8-85f0-1e04a4646ed4",
+            "at": 1796997511391
+          }
+        }
+      },
+      "finishedAt": "2026-12-11T13:58:32.922Z"
+    },
+    {
+      "id": "P1-2-account-a-relogin",
+      "title": "同一账户退出后重新登录，旧会话 401 不影响新会话",
+      "status": "passed",
+      "startedAt": "2026-12-11T13:58:32.922Z",
+      "checks": {
+        "afterOld401": {
+          "me": {
+            "status": 200,
+            "id": 25
+          },
+          "url": "http://127.0.0.1:5186/",
+          "header": "QA6 顾客 A\n青铜",
+          "recordStillThere": true,
+          "requestsAfterRelease": 1,
+          "lateClientResponse": {
+            "status": 401,
+            "text": "{\"code\":\"AUTH_REQUIRED\",\"error\":\"QA6 模拟旧会话 401\"}",
+            "submissionKey": "qa6-auth-a-mxj1wuqw-2cc6ba19-d78e-4237-bb65-6be1bfc7d672",
+            "at": 1796997514282
+          }
+        }
+      },
+      "finishedAt": "2026-12-11T13:58:35.217Z"
+    },
+    {
+      "id": "P1-2-real-401",
+      "title": "当前会话真实失效后重新登录只通过 GET 恢复原单",
+      "status": "passed",
+      "startedAt": "2026-12-11T13:58:35.217Z",
+      "checks": {
+        "preparedOrder": {
+          "orderNo": "LM9ED86F977DDCAA83B74C220F"
+        },
+        "afterReal401": {
+          "status": 401,
+          "record": {
+            "buyerRemark": null,
+            "lastError": "登录状态已失效，订单提交结果尚未确认。请重新登录后继续查询。"
+          },
+          "resumeMarker": {
+            "userId": 25,
+            "at": 1796997516327
+          },
+          "url": "http://127.0.0.1:5186/checkout?skuId=621&quantity=1&submission=qa6-auth-real-mxj1wuqw-cf108587-f1c7-435b-95f2-72b4e66f1556"
+        },
+        "recoveredAfterRelogin": {
+          "orderNo": "LM9ED86F977DDCAA83B74C220F",
+          "url": "http://127.0.0.1:5186/orders/LM9ED86F977DDCAA83B74C220F",
+          "postsBeforeLogin": 10,
+          "postsAfterLogin": 10,
+          "getLookups": 1,
+          "recordCleared": true
+        }
+      },
+      "finishedAt": "2026-12-11T13:58:36.561Z"
+    },
+    {
+      "id": "R5-quote-change",
+      "title": "当前报价变化后必须重新确认并再次提交",
+      "status": "passed",
+      "startedAt": "2026-12-11T13:58:36.561Z",
+      "checks": {
+        "quoteChange": {
+          "key": "qa6-quote-mxj1wuqw-5f3661b7-a4f3-4a24-a8dd-f6ac62d21651",
+          "firstStatus": 409,
+          "firstCode": "QUOTE_CHANGED",
+          "stockBefore": 200,
+          "stockAfterFailure": 200,
+          "stockAfterSuccess": 199,
+          "orderNo": "LM90FBC445A3447D04095BE6F3",
+          "orderSpec": "墨黑 · 胡桃木",
+          "orderPostsBefore": 10,
+          "orderPostsAfter": 12,
+          "orderPostsDuring": 2
+        }
+      },
+      "finishedAt": "2026-12-11T13:58:37.848Z"
+    },
+    {
+      "id": "R5-address-drift",
+      "title": "地址列表与报价正文不一致时先确认再下单",
+      "status": "passed",
+      "startedAt": "2026-12-11T13:58:37.848Z",
+      "checks": {
+        "beforeAck": {
+          "disabledBeforeAck": true,
+          "confirmationIncludesNewAddress": true
+        },
+        "order": {
+          "orderNo": "LMD446EE2DDED7B7E5D05C2C1E",
+          "snapshot": {
+            "recipientName": "QA6 地址新正文",
+            "detail": "QA6 虚构地址漂移新正文 2 号"
+          }
+        }
+      },
+      "finishedAt": "2026-12-11T13:58:39.699Z"
+    },
+    {
+      "id": "R5-storage-blocked",
+      "title": "禁用 sessionStorage 时仍可正常开始购买并提交",
+      "status": "passed",
+      "startedAt": "2026-12-11T13:58:39.699Z",
+      "checks": {
+        "blockedStorage": {
+          "orderNo": "LM21003936FB77F168E5377E6D",
+          "key": "93bbb1eb-4fd6-4930-afdd-4047fb3ad75d",
+          "recoveryVisible": 0,
+          "postStatuses": [
+            201
+          ]
+        }
+      },
+      "finishedAt": "2026-12-11T13:58:41.638Z"
+    },
+    {
+      "id": "R5-new-tab",
+      "title": "新标签页只凭原链接查询并打开已成立订单",
+      "status": "passed",
+      "startedAt": "2026-12-11T13:58:41.638Z",
+      "checks": {
+        "newTab": {
+          "orderNo": "LM9EBA66425D2B1B9623CD7E4E",
+          "url": "http://127.0.0.1:5186/orders/LM9EBA66425D2B1B9623CD7E4E",
+          "orderPosts": 0,
+          "lookups": 1
+        }
+      },
+      "finishedAt": "2026-12-11T13:58:42.254Z"
+    },
+    {
+      "id": "R6-buy-now",
+      "title": "正常立即购买创建订单",
+      "status": "passed",
+      "startedAt": "2026-12-11T13:58:42.254Z",
+      "checks": {
+        "buyNow": {
+          "orderNo": "LM7F95F18F27AF7358D56A1D56",
+          "key": "dee847c0-d8e7-4703-8a26-35eb85f46aaf",
+          "orderPostsDuring": 1
+        }
+      },
+      "finishedAt": "2026-12-11T13:58:43.380Z"
+    },
+    {
+      "id": "R6-cart",
+      "title": "正常购物袋结算消费条目并创建订单",
+      "status": "passed",
+      "startedAt": "2026-12-11T13:58:43.380Z",
+      "checks": {
+        "cart": {
+          "orderNo": "LM24AB663B0106AB6A9628C811",
+          "key": "7c5641a0-bb51-440e-869c-77cf29cdb0de",
+          "orderPostsDuring": 1
+        }
+      },
+      "finishedAt": "2026-12-11T13:58:44.412Z"
+    }
+  ],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: the server responded with a status of 409 (Conflict)",
+    "Failed to load resource: the server responded with a status of 503 (Service Unavailable)"
+  ],
+  "status": "passed",
+  "finishedAt": "2026-12-11T13:58:44.412Z"
+}

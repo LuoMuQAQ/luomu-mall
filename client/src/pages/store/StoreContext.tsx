@@ -9,6 +9,10 @@ interface StoreState {
   user: User | null;
   loading: boolean;
   sessionError: string;
+  /** 当前登录会话代次；账户切换或退出后重新登录都会递增。 */
+  sessionGeneration: number;
+  /** 响应到达时用它判断发起请求的登录会话是否仍然有效。 */
+  isSessionCurrent: (generation: number) => boolean;
   setUser: (user: User | null) => void;
   refreshUser: () => Promise<void>;
   refreshCart: () => Promise<void>;
@@ -43,6 +47,8 @@ function useStoreState(): StoreState {
   const categoryResource = useResource<Category[]>("/catalog/categories");
   const couponResource = useResource<Coupon[]>("/catalog/coupons/available");
   const catalogIndex = useResource<Page<ProductSummary>>("/catalog/products?pageSize=100");
+
+  const isSessionCurrent = useCallback((generation: number) => generation === session.current, []);
 
   const setUser = useCallback((next: User | null) => {
     if (next?.id !== currentId.current) {
@@ -172,6 +178,8 @@ function useStoreState(): StoreState {
     user,
     loading,
     sessionError,
+    sessionGeneration: session.current,
+    isSessionCurrent,
     setUser,
     refreshUser,
     refreshCart,

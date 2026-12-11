@@ -1,7 +1,7 @@
 import { ArrowLeft, Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { api, ApiError, message, newSubmissionKey, useResource } from "../../lib/api";
+import { api, ApiError, message, newAttemptId, newSubmissionKey, useResource } from "../../lib/api";
 import { date, memberDiscount, memberTier, money, number } from "../../lib/format";
 import { AddressForm } from "./AddressForm";
 import {
@@ -13,6 +13,7 @@ import {
   markCheckoutBegin,
   markCheckoutResume,
   pendingOwners,
+  pendingSubmissionBelongsTo,
   readPendingSubmission,
   shouldResumeCheckout,
   writePendingSubmission,
@@ -329,6 +330,12 @@ function SubmissionSummary({ pending }: { pending: PendingSubmission }) {
             商品 {money(snapshot.subtotalCents)} · 实付 {money(snapshot.payableAmountCents)}
           </dd>
         </div>
+        {pending.payload.buyerRemark && (
+          <div>
+            <dt>买家备注</dt>
+            <dd>{pending.payload.buyerRemark}</dd>
+          </div>
+        )}
       </dl>
     </div>
   );
@@ -355,7 +362,14 @@ function CheckoutContents({
   onConflict: (attempt: PendingSubmission) => void;
   onConfirmed: (orderNo: string) => void;
 }) {
-  const { coupons, couponResource, refreshCart, user } = useStore();
+  const {
+    coupons,
+    couponResource,
+    refreshCart,
+    user,
+    sessionGeneration,
+    isSessionCurrent,
+  } = useStore();
   const userId = user!.id;
   const isDirect = mode.kind === "direct";
   const cart = useResource<{ items: CartItem[] }>(isDirect ? null : "/cart");
@@ -724,6 +738,8 @@ function CheckoutContents({
         method: "POST",
         json: orderBody(payload, key, quoteToken),
         signal: controller.signal,
+        // 下单的 401 只由仍有效的结算实例处理；旧会话的迟到 401 不得触发全局退出。
+        manualAuth: true,
       });
     } finally {
       globalThis.clearTimeout(timer);
@@ -753,21 +769,27 @@ function CheckoutContents({
             couponCode: request.couponCode,
             buyerRemark: remark.trim() || undefined,
           };
+    const attemptId = newAttemptId();
     const attempt: PendingSubmission = {
       key: submissionKey,
       userId,
+      attemptId,
       payload,
       createdAt: new Date().toISOString(),
       snapshot: snapshotFromQuote(displayQuote),
     };
+    const generation = sessionGeneration;
+    // 只有仍挂载、仍属于同一登录会话，且记录未被后续尝试覆盖/清除的响应才能改动界面或存储。
+    const current = () => active.current && isSessionCurrent(generation);
+    const ownsRecord = () => pendingSubmissionBelongsTo(submissionKey, userId, attemptId);
     // 在请求发出前持久化，页面刷新、登录回跳或浏览器崩溃后仍能找回同一标识与原提交参数。
     // 标记在提交尝试后即被消费：后退、刷新或复制链接不再被当成刚发起的新购买。
     clearCheckoutBegin(submissionKey);
     writePendingSubmission(attempt);
     try {
       const order = await postOrder(payload, submissionKey, displayQuote.quoteToken);
-      if (active.current) {
-        clearPendingSubmission(submissionKey, userId);
+      if (current()) {
+        if (ownsRecord()) clearPendingSubmission(submissionKey, userId);
         clearCheckoutBegin(submissionKey);
         clearCheckoutResume(submissionKey, userId);
         onConfirmed(order.orderNo);
@@ -775,23 +797,24 @@ function CheckoutContents({
     } catch (error) {
       if (isAmbiguousFailure(error)) {
         const text = ambiguousFailureMessage(error);
+        const unauthorized = error instanceof ApiError && error.status === 401;
         const saved = { ...attempt, lastError: text };
-        writePendingSubmission(saved);
-        if (error instanceof ApiError && error.status === 401) {
-          markCheckoutResume(submissionKey, userId);
+        // 只更新仍属于本次尝试的记录；已被新实例确认清除或已被新尝试覆盖时不得重建。
+        if (ownsRecord()) {
+          writePendingSubmission(saved);
+          if (unauthorized) markCheckoutResume(submissionKey, userId);
         }
-        if (active.current) {
-          onAmbiguous(saved, error instanceof ApiError && error.status === 401 ? "auth" : "ambiguous");
-        }
+        if (current()) onAmbiguous(saved, unauthorized ? "auth" : "ambiguous");
       } else {
         const code = error instanceof ApiError ? error.code : undefined;
         if (code === "SUBMISSION_CONFLICT") {
           // 同标识已有原订单（或原请求正在补交）：保持标识，交给只读查询去打开它。
-          if (active.current) onConflict(attempt);
+          if (current()) onConflict(attempt);
           return;
         }
-        // 明确失败时服务端事务已经回滚；清除本次尝试，并立即重新试算最新价格/优惠。
-        clearPendingSubmission(submissionKey, userId);
+        // 明确失败时服务端事务已经回滚；只有记录仍属于本次尝试时才清除它。
+        if (ownsRecord()) clearPendingSubmission(submissionKey, userId);
+        if (!current()) return;
         setOrderError({ message: message(error), code });
         // 报价变化可能来自购物袋件数或地址正文：同步刷新展示数据，避免金额已更新
         // 但地址/件数仍停留在旧值。
@@ -1536,9 +1559,19 @@ function CheckoutSession({
     navigate("/cart");
   }
 
-  function handleAmbiguous(attempt: PendingSubmission) {
+  function handleAmbiguous(attempt: PendingSubmission, reason: "ambiguous" | "auth") {
     setPending(attempt);
-    setLookup({ status: "idle" });
+    // 401 是当前会话真实失效：保留原记录与结算链接，直接给出重新登录入口。
+    // 网络/超时/5xx 仍停留在待确认，由用户决定查询或继续购买。
+    setLookup(
+      reason === "auth"
+        ? {
+            status: "error",
+            text: "登录状态已失效，订单提交结果尚未确认。请重新登录后继续查询。",
+            auth: true,
+          }
+        : { status: "idle" },
+    );
     setStage("recovery");
   }
 
@@ -1550,7 +1583,8 @@ function CheckoutSession({
 
   function handleConfirmed(orderNo: string) {
     if (!active.current) return;
-    clearPendingSubmission(submissionKey, userId);
+    // 待确认记录已由仍持有该次尝试的结算内容在确认归属后清除；这里不再按标识盲删，
+    // 避免清除查询期间另一个实例写入的新记录。
     clearCheckoutBegin(submissionKey);
     clearCheckoutResume(submissionKey, userId);
     navigate(`/orders/${orderNo}`, { replace: true });

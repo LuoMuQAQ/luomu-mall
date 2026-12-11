@@ -22,8 +22,7 @@ export function message(error: unknown): string {
   return error instanceof Error ? error.message : "请求失败，请稍后再试。";
 }
 
-/** 为一次用户明确发起的购买生成稳定提交标识，与试算刷新序号相互独立。 */
-export function newSubmissionKey(): string {
+function randomToken(): string {
   const cryptoObject = globalThis.crypto as Crypto | undefined;
   if (cryptoObject && typeof cryptoObject.randomUUID === "function") return cryptoObject.randomUUID();
   if (cryptoObject && typeof cryptoObject.getRandomValues === "function") {
@@ -33,6 +32,15 @@ export function newSubmissionKey(): string {
   }
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 }
+
+/** 为一次用户明确发起的购买生成稳定提交标识，与试算刷新序号相互独立。 */
+export const newSubmissionKey = randomToken;
+
+/**
+ * 每次前端提交尝试的唯一身份。同一购买继续复用 submissionKey，但先后两次尝试
+ * 必须能区分，以免迟到的成功/失败响应改动新一次尝试的记录或界面。
+ */
+export const newAttemptId = randomToken;
 
 export async function api<T>(path: string, options: RequestInit & { json?: unknown; manualAuth?: boolean } = {}): Promise<T> {
   const { json, manualAuth, ...init } = options;
