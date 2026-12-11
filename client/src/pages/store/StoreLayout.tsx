@@ -81,7 +81,7 @@ export function StoreLayout() {
     </div>{search && <div className="store-mobile-search store-container"><SearchForm key={keyword} initial={keyword} autoFocus onSubmit={() => setSearch(false)} /></div>}</header>
     {menu && <Modal title="商城导航" onClose={() => setMenu(false)}>
       <nav className="store-drawer-links" aria-label="商城菜单" onClick={(event) => { if ((event.target as Element).closest("a")) setMenu(false); }}>
-        {categoryLinks}<Link to="/orders">我的订单</Link>{profileLinks}<Link to="/admin">管理后台</Link>
+        {categoryLinks}{!user && <Link to="/orders">我的订单</Link>}{profileLinks}<Link to="/admin">管理后台</Link>
       </nav><Feedback error={signout.error} />
     </Modal>}
     <main id="store-main" tabIndex={-1}><Outlet /></main>
