@@ -135,10 +135,7 @@ export function ProductsPage() {
       </nav>
 
       <header className="lm-page-head">
-        <div>
-          <h1>{activeCategory?.name ?? "全部商品"}</h1>
-          <p>按品类、价格区间或关键词快速定位合适的日常器物。</p>
-        </div>
+        <h1>{activeCategory?.name ?? "全部商品"}</h1>
         {products.data && (
           <span className="lm-result-count">共 {number(products.data.total)} 件商品</span>
         )}
@@ -146,11 +143,10 @@ export function ProductsPage() {
 
       <section className="lm-filter-panel" aria-label="商品筛选条件">
         <ResourceState {...categoryResource} retry={categoryResource.reload} />
-        <div className="lm-filter-row" aria-label="一级分类">
-          <span className="lm-filter-label">分类</span>
+        <div className="lm-filter-row lm-filter-tabs" role="group" aria-label="一级分类">
           <button
             type="button"
-            className="lm-pill"
+            className="lm-filter-tab"
             aria-pressed={!categoryId}
             onClick={() => update({ categoryId: undefined })}
           >
@@ -160,7 +156,7 @@ export function ProductsPage() {
             <button
               type="button"
               key={id}
-              className="lm-pill"
+              className="lm-filter-tab"
               aria-pressed={topId === id}
               onClick={() => update({ categoryId: String(id) })}
             >
@@ -170,11 +166,10 @@ export function ProductsPage() {
         </div>
 
         {subCategories.length > 0 && (
-          <div className="lm-filter-row" aria-label="二级分类">
-            <span className="lm-filter-label">细分类</span>
+          <div className="lm-filter-row lm-filter-tabs" role="group" aria-label="二级分类">
             <button
               type="button"
-              className="lm-pill"
+              className="lm-filter-tab"
               aria-pressed={categoryId === topId}
               onClick={() => update({ categoryId: String(topId) })}
             >
@@ -184,7 +179,7 @@ export function ProductsPage() {
               <button
                 type="button"
                 key={id}
-                className="lm-pill"
+                className="lm-filter-tab"
                 aria-pressed={id === categoryId}
                 onClick={() => update({ categoryId: String(id) })}
               >

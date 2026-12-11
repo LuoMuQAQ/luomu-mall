@@ -3,7 +3,6 @@ import type { FormEvent } from "react";
 import {
   ArrowUpRight,
   ChevronDown,
-  Grid2X2,
   Menu,
   Search,
   ShoppingBag,
@@ -13,7 +12,6 @@ import { Link, Outlet, useLocation, useNavigate } from "react-router";
 import { BrandMark } from "../../components/BrandMark";
 import { query, useAction } from "../../lib/api";
 import { memberTier, number } from "../../lib/format";
-import { categoryIcons } from "./ProductCard";
 import { useStore } from "./StoreContext";
 import { Feedback, Modal } from "./StoreUI";
 
@@ -23,16 +21,20 @@ function SearchBar({
   initial,
   autoFocus,
   compact = false,
+  suggestions = false,
   onSubmit,
 }: {
   initial: string;
   autoFocus?: boolean;
   compact?: boolean;
+  suggestions?: boolean;
   onSubmit?: () => void;
 }) {
   const [keyword, setKeyword] = useState(initial);
+  const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
+  const showSuggestions = suggestions && !suggestionsDismissed && !keyword;
 
   useEffect(() => {
     if (autoFocus) inputRef.current?.focus();
@@ -45,43 +47,68 @@ function SearchBar({
   }
 
   return (
-    <form
-      className={compact ? "lm-search compact" : "lm-search"}
-      role="search"
-      aria-label="搜索商城商品"
-      onSubmit={submit}
+    <div
+      className="lm-search-wrap"
+      onFocus={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setSuggestionsDismissed(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && showSuggestions) {
+          setSuggestionsDismissed(true);
+          inputRef.current?.focus();
+        }
+      }}
     >
-      <Search size={17} className="lm-search-lead" aria-hidden="true" />
-      <input
-        ref={inputRef}
-        value={keyword}
-        aria-label="搜索商品名称"
-        placeholder="搜索日常器物，如 无线键盘、台灯、咖啡杯…"
-        maxLength={160}
-        onChange={(event) => setKeyword(event.target.value)}
-      />
-      {keyword && (
-        <button
-          type="button"
-          className="lm-search-clear"
-          aria-label="清空搜索词"
-          onClick={() => {
-            setKeyword("");
-            inputRef.current?.focus();
-          }}
-        >
-          <X size={15} />
+      <form
+        className={compact ? "lm-search compact" : "lm-search"}
+        role="search"
+        aria-label="搜索商城商品"
+        onSubmit={submit}
+      >
+        <Search size={17} className="lm-search-lead" aria-hidden="true" />
+        <input
+          ref={inputRef}
+          value={keyword}
+          aria-label="搜索商品名称"
+          placeholder="搜索商品"
+          maxLength={160}
+          onChange={(event) => setKeyword(event.target.value)}
+        />
+        {keyword && (
+          <button
+            type="button"
+            className="lm-search-clear"
+            aria-label="清空搜索词"
+            onClick={() => {
+              setKeyword("");
+              inputRef.current?.focus();
+            }}
+          >
+            <X size={15} />
+          </button>
+        )}
+        <button type="submit" className="lm-search-submit">
+          搜索
         </button>
+      </form>
+      {showSuggestions && (
+        <nav className="lm-hot-terms" aria-label="热门搜索">
+          <span>热门搜索</span>
+          <div>
+            {hotKeywords.map((term) => (
+              <Link key={term} to={`/products${query({ keyword: term })}`}>
+                {term}
+              </Link>
+            ))}
+          </div>
+        </nav>
       )}
-      <button type="submit" className="lm-search-submit">
-        搜索
-      </button>
-    </form>
+    </div>
   );
 }
 
 export function StoreLayout() {
-  const { categories, categoryCounts, user, loading, cartCount, logout } = useStore();
+  const { categories, user, loading, cartCount, logout } = useStore();
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileSearch, setMobileSearch] = useState(false);
@@ -93,16 +120,7 @@ export function StoreLayout() {
   const topCategories = categories.filter(({ parentId }) => parentId === null);
   const params = new URLSearchParams(location.search);
   const keyword = location.pathname === "/products" ? params.get("keyword") ?? "" : "";
-  const listedCategory = categories.find((item) => item.id === Number(params.get("categoryId")));
-  const activeTopId =
-    location.pathname === "/products"
-      ? listedCategory?.parentId ?? listedCategory?.id
-      : undefined;
   const showHotTerms = location.pathname === "/" || location.pathname === "/products";
-  const showCategoryRibbon =
-    location.pathname === "/" ||
-    location.pathname === "/products" ||
-    location.pathname.startsWith("/products/");
 
   useEffect(() => {
     if (!location.hash) window.scrollTo(0, 0);
@@ -143,19 +161,6 @@ export function StoreLayout() {
         跳转到主要内容
       </a>
 
-      <div className="lm-service-bar">
-        <div className="lm-container lm-service-inner">
-          <span>落木生活百货 · 全场免运费 · 未付款订单 30 分钟锁库</span>
-          <div className="lm-service-links">
-            <Link to="/orders">我的订单</Link>
-            <Link to="/account">个人中心</Link>
-            <Link to="/admin">
-              管理后台 <ArrowUpRight size={12} aria-hidden="true" />
-            </Link>
-          </div>
-        </div>
-      </div>
-
       <header className="lm-header">
         <div className="lm-container lm-header-inner">
           <div className="lm-header-left">
@@ -177,17 +182,7 @@ export function StoreLayout() {
           </div>
 
           <div className="lm-header-center">
-            <SearchBar key={keyword} initial={keyword} />
-            {showHotTerms && (
-              <div className="lm-hot-terms" aria-label="热门搜索">
-                <span>热搜：</span>
-                {hotKeywords.map((term) => (
-                  <Link key={term} to={`/products${query({ keyword: term })}`}>
-                    {term}
-                  </Link>
-                ))}
-              </div>
-            )}
+            <SearchBar key={keyword} initial={keyword} suggestions={showHotTerms} />
           </div>
 
           <div className="lm-header-tools">
@@ -267,35 +262,13 @@ export function StoreLayout() {
               key={keyword}
               initial={keyword}
               autoFocus={mobileSearch && !showHotTerms}
+              suggestions={showHotTerms}
               compact
               onSubmit={() => setMobileSearch(false)}
             />
           </div>
         )}
       </header>
-
-      {showCategoryRibbon && topCategories.length > 0 && (
-        <nav className="lm-cat-ribbon" aria-label="商品分类导航">
-          <div className="lm-container lm-cat-grid">
-            {topCategories.map(({ id, slug, name }) => {
-              const Icon = categoryIcons[slug] ?? Grid2X2;
-              const current = activeTopId === id;
-              const count = categoryCounts[id];
-              return (
-                <Link
-                  key={id}
-                  to={`/products?categoryId=${id}`}
-                  aria-current={current ? "page" : undefined}
-                >
-                  <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{name}</span>
-                  {count !== undefined && <small className="lm-cat-count">{count} 件</small>}
-                </Link>
-              );
-            })}
-          </div>
-        </nav>
-      )}
 
       {menuOpen && (
         <Modal title="商城导航" onClose={() => setMenuOpen(false)}>
@@ -358,7 +331,7 @@ export function StoreLayout() {
                 落木 <small>LUOMU</small>
               </span>
             </Link>
-            <p>克制、耐用、适合每天使用的日常器物。</p>
+            <p>全场免运费 · 未付款订单 30 分钟锁库</p>
           </div>
 
           <nav className="lm-footer-links" aria-label="页脚商品分类">

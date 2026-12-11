@@ -92,25 +92,18 @@ components:
     padding: "8px 16px"
     height: "40px"
   search-command:
-    backgroundColor: "{colors.canvas-white}"
+    backgroundColor: "#f8f8f5"
     textColor: "{colors.ink-black}"
-    rounded: "{rounded.pill}"
-    height: "44px"
-    padding: "0 5px 0 16px"
-  pill-filter:
-    backgroundColor: "{colors.canvas-white}"
+    rounded: "{rounded.md}"
+    height: "42px"
+    padding: "0 4px 0 12px"
+  catalog-filter:
+    backgroundColor: "transparent"
     textColor: "{colors.ink-secondary}"
-    rounded: "{rounded.pill}"
-    padding: "4px 13px"
-    height: "32px"
-  pill-filter-active:
-    backgroundColor: "{colors.ink-black}"
-    textColor: "{colors.canvas-white}"
-  voucher-ticket:
-    backgroundColor: "{colors.canvas-white}"
+    padding: "0 2px"
+    height: "40px"
+  voucher-row:
     textColor: "{colors.vermilion-price}"
-    rounded: "{rounded.sm}"
-    padding: "5px 10px"
   product-tile:
     backgroundColor: "{colors.gallery-stone}"
     rounded: "{rounded.md}"
@@ -122,13 +115,13 @@ components:
 
 **Creative North Star: "The Architectural Daily Shelf"**
 
-「落木 · LUOMU」 pairs the calm, zero-friction merchandising clarity of leading Chinese lifestyle department stores (网易严选, 小米有品) with a restrained white SaaS operations console for `/admin`. Rather than competing for attention with oversized marketing banners or dark decorative chrome, the storefront places command search, category wayfinding, real vouchers, and an uncropped 1:1 product gallery directly in the visitor's opening viewport.
+「落木 · LUOMU」 pairs a quiet Chinese lifestyle storefront with a restrained white operations console for `/admin`. The storefront opens with a compact search header, the 「日常器物」 heading, category links, and an uncropped 1:1 product gallery. A link next to the introduction jumps to the offers below the first product group.
 
 Both surfaces speak one unified architectural grammar: pure white grounds, warm-stone square gallery frames calibrated to hold the store's 1:1 product assets without cropping, crisp 1px zinc hairlines, ink-black primary actions, and disciplined vermilion pricing set in self-hosted tabular numerals. The admin workspace strips away legacy dark-green sidebars in favor of a pure-white navigation rail, alabaster working ground, hairline-divided KPI strips, and grayscale data visualizations.
 
 **Key Characteristics:**
 - Pure-white borderless retail gallery on `#ffffff` with uncropped 1:1 warm-stone `#f4f3ef` product tiles
-- Command-search first viewport with 5-column hairline category ribbon, single-row quick-add offer bar, and dashed voucher tickets
+- Compact search header, flat category links, a single sort control, and a separate section for offers
 - High-contrast ink-black primary controls (`#18181b`) with vermilion (`#c23a2b`) reserved strictly for prices, voucher values, favorite hearts, and cart counts
 - Tabular `Manrope` self-hosted numerals paired with native Chinese sans-serif stacks across both storefront and `/admin`
 - Flat hairline-layered white SaaS admin workspace sharing the exact token foundation
@@ -138,19 +131,19 @@ Both surfaces speak one unified architectural grammar: pure white grounds, warm-
 An achromatic architectural palette anchored in pure white, ink black, and calibrated zinc hairlines, punctuated solely by disciplined vermilion for commercial value and semantic status tones where state must be read at a glance.
 
 ### Primary
-- **Ink Black** (`#18181b`): Primary typography, solid primary action buttons, active sort/category pills, selected SKU controls, and command-search outline.
+- **Ink Black** (`#18181b`): Primary typography, solid primary action buttons, active category underlines, and selected SKU controls.
 - **Ink Hover** (`#27272a`): Hover fill for solid primary buttons.
 
 ### Secondary
 - **Vermilion Price** (`#c23a2b`): Disciplined retail emphasis used exclusively for selling prices, voucher face amounts, active favorite hearts, shopping bag count badges, and active chart focus dots.
 - **Vermilion Deep** (`#a52f22`): Selected checkout coupon inner highlight and high-contrast promo text on light tint.
-- **Vermilion Tint** (`#fdf2f0`) & **Vermilion Border** (`#e6b8b2`): Dashed voucher ticket borders, selected coupon backgrounds, and subtle text selection warmth.
+- **Vermilion Tint** (`#fdf2f0`) & **Vermilion Border** (`#e6b8b2`): Selected coupon states and subtle text selection warmth.
 
 ### Neutral
-- **Canvas White** (`#ffffff`): Primary storefront ground, sticky header, category ribbon, admin sidebar rail, and elevated panel cards.
-- **Workspace Alabaster** (`#f7f7f8`): Top utility bar, offer/coupon strip, sticky summary panel, admin working canvas, and table headers.
-- **Surface Mist** (`#f5f5f7`) & **Surface Mist Hover** (`#ebebee`): Hover fills, hot-search pills, inactive tag chips, and admin active navigation states.
-- **Gallery Stone** (`#f4f3ef`): Dedicated 1:1 product tile and thumbnail backdrop matching the store's local placeholder SVGs seamlessly.
+- **Canvas White** (`#ffffff`): Primary storefront ground, sticky header, admin sidebar rail, and elevated panels.
+- **Workspace Alabaster** (`#f7f7f8`): Sticky summary panel, admin working canvas, and table headers.
+- **Surface Mist** (`#f5f5f7`) & **Surface Mist Hover** (`#ebebee`): Hover fills, inactive tag chips, and admin active navigation states.
+- **Gallery Stone** (`#f4f3ef`): 1:1 product tile and thumbnail backdrop. A 60% mix with white warms the search field and home offers section.
 - **Ink Secondary** (`#3f3f46`), **Slate Muted** (`#5c5c66`), **Slate Placeholder** (`#686872`): Secondary labels, metadata, and input placeholders calibrated to exceed 4.5:1 contrast on both white and alabaster grounds.
 - **Hairline Zinc** (`#e4e4e7`), **Hairline Subtle** (`#f0f0f2`), **Hairline Strong** (`#d4d4d8`): 1px structural dividers, form borders, and interactive control outlines.
 
@@ -174,7 +167,8 @@ An achromatic architectural palette anchored in pure white, ink black, and calib
 
 ### Hierarchy
 - **Display** (`750`, `30px` / `1.875rem`, `1.25` line-height, `-0.02em` tracking): Product detail titles and page-level storefront headers.
-- **Headline** (`750`, `24px` / `1.5rem`, `1.25` line-height, `-0.02em` tracking): Storefront primary shelf title (`全部在售精选`) and `/admin` page headings.
+- **Homepage heading** (`650`, `34–48px`, `1.1` line-height): 「日常器物」. Shelf headings use `18–21px` at weight `700`.
+- **Headline** (`750`, `24px` / `1.5rem`, `1.25` line-height, `-0.02em` tracking): `/admin` page headings.
 - **Title** (`700`, `17–21px`, `1.3` line-height): Section headings (`更多日常器物`), summary panels, drawers, and modal titles.
 - **Numeral** (`750`, `16–32px`, `Manrope`, `tabular-nums`): Prices, discount amounts, countdown clocks, and admin KPI figures.
 - **Body** (`400`, `14px`, `1.55` line-height, `65–72ch` prose max): Product descriptions, reviews, and table rows.
@@ -188,8 +182,9 @@ An achromatic architectural palette anchored in pure white, ink black, and calib
 ## Layout
 
 - **Storefront Container:** Centered `min(1320px, calc(100% - 48px))` on desktop, tightening to `calc(100% - 36px)` below `1120px` and `calc(100% - 28px)` below `680px`.
-- **Two-Tier Command Header + Ribbon:** `32px` alabaster utility bar above a sticky 3-column command-search header (`210px | 1fr | auto`, search pill capped at `620px`) and a full-width 5-column `48px` hairline category ribbon. Below `920px`, utility links fold into an accessible modal drawer and categories transition to a smooth horizontally scrollable pill strip.
-- **Product Gallery Grid:** Borderless 4-column grid (`gap: 28px 20px`) on desktop, 3 columns at `≤ 920px`, and 2 columns at `≤ 680px`.
+- **Storefront header:** Single sticky row at desktop widths, with brand, search capped at `500px`, and account shortcuts. At `≤ 920px`, the navigation drawer holds account links and discovery pages place search below the brand row.
+- **Homepage hierarchy:** The title, category links, and offers shortcut share one introduction. At `≤ 680px`, the five category labels fit in a single grid without horizontal scrolling. Sorting uses one native select. The offer rows follow the first shelf and stack on narrow screens.
+- **Product Gallery Grid:** Borderless 4-column grid (`gap: 30px 22px`) on desktop, 3 columns at `≤ 920px`, and 2 columns at `≤ 680px`.
 - **Commerce & Account Split:** Two-column layout pairing main list/forms with a sticky `320px` right summary card (`top: 96px`), collapsing cleanly to one column below `920px`.
 - **Admin Operations Grid:** Sticky `228px` pure-white left sidebar beside a fluid workspace (`max-width: 1480px`), 6-column hairline-divided KPI band (`3×2` at `≤ 960px`, `2×3` at `≤ 440px`), and `2fr / 1fr` analytics grid collapsing at `≤ 960px`.
 
@@ -206,7 +201,7 @@ Surfaces are **flat and hairline-layered by default**. Spatial separation relies
 
 ## Shapes
 
-Restrained architectural rounding tuned by element scale: `4px` (`xs`) for micro tags and badges, `6px` (`sm`) for buttons, form controls, and voucher tickets, `8px` (`md`) for 1:1 product tiles and primary panels, `12px` (`lg`) for product detail media stages and modals, and `999px` (`pill`) for the command-search bar, sort/filter pills, and shopping bag count badge. Every product tile maintains a strict `1:1` aspect ratio with `object-fit: contain` so square placeholder SVG borders and uploaded photos render complete and uncropped.
+Storefront corners use `4px` for compact tags, `6px` for buttons and form controls, `8px` for search and product tiles, and `12px` for product detail media, home offers, and modals. The cart count retains a pill shape. Product tiles remain square and use `object-fit: contain` to show the entire image.
 
 ## Components
 
@@ -218,20 +213,20 @@ Tactile, restrained, and immediately legible—every interactive control exposes
 - **Secondary:** Canvas White with `1px solid #d4d4d8` border; shifts to Surface Mist (`#f5f5f7`) and `#3f3f46` border on hover.
 - **Danger:** Crimson text (`#b91c1c`) with Crimson Tint hover surface.
 
-### Command Search Bar
-- **Shape:** Full pill (`999px`), `44px` height, `1.5px solid #18181b` outline housing a leading search icon, clean borderless input, clear button, and embedded solid ink-black submit pill.
-- **Discovery Companion:** Clickable Surface Mist hot-search pills sit directly beneath on discovery pages.
+### Search
+- **Shape:** Warm surface, `8px` corners, a fine border, and inline text submit. Focus strengthens the border.
+- **Suggestions:** On discovery pages, focusing an empty search reveals popular searches. Escape closes the suggestions.
 
 ### Product Card
 - **Structure:** Completely borderless on pure `#ffffff` canvas—no outer card box or shadow.
-- **Media Stage:** `1:1` Gallery Stone (`#f4f3ef`) tile (`8px` radius) with subtle `scale(1.025)` hover zoom (`220ms cubic-bezier(0.22, 1, 0.36, 1)`, disabled under `prefers-reduced-motion`) and a circular white top-right favorite button (`30×30px` desktop / `26×26px` mobile) seated inside the tile's inner hairline frame.
-- **Typography:** Single-line truncated title (no permanent underline; underline on hover), muted subtitle, and fixed bottom baseline pairing crimson Manrope price with star rating and sales count.
+- **Media Stage:** `1:1` Gallery Stone (`#f4f3ef`) tile with `8px` corners and a circular `36px` favorite button inset from the upper-right corner.
+- **Typography:** Single-line title with underline on hover, muted subtitle, and grouped price, rating, and sales count. On mobile the price sits above the metadata.
 
-### Voucher Ticket
-- **Style:** Canvas White surface with `1px dashed #e6b8b2` border (`6px` radius), bold vermilion face value (`减 ¥20` / `95 折`), muted threshold, monospace coupon code, and compact copy button (`复制` → `已复制`).
+### Voucher Row
+- **Style:** Hairline-separated rows inside a single warm section. Each row presents the vermilion face value, muted threshold, code, and text copy action.
 
 ### Filter & SKU Controls
-- **Filter Pills:** Full pill (`999px`), `32px` height; `aria-pressed="true"` flips to solid Ink Black fill with white text.
+- **Catalog filters:** Plain category buttons use an ink underline for the current category. The controls wrap at narrow widths.
 - **SKU Options:** `6px` rounded rectangular buttons; selected fills Ink Black, sold-out disables cleanly with `售罄` label.
 
 ### Admin Data Surfaces & Drawers
