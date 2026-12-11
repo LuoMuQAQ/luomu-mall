@@ -92,11 +92,20 @@ export interface Product {
   reviewCount: number;
 }
 
+export interface QuickBuySku {
+  id: number;
+  specSummary: string;
+  priceCents: number;
+  stock: number;
+}
+
 export interface ProductSummary extends Product {
   minPriceCents: number;
   maxPriceCents: number;
   /** Sum of stock across active SKUs; 0 means every spec is sold out. */
   totalStock: number;
+  inStockSkuCount: number;
+  quickBuySku: QuickBuySku | null;
 }
 
 export interface Sku {

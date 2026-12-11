@@ -122,8 +122,12 @@ export function StoreLayout() {
   const keyword = location.pathname === "/products" ? params.get("keyword") ?? "" : "";
   const showHotTerms = location.pathname === "/" || location.pathname === "/products";
 
+  const prevPathname = useRef(location.pathname);
+
   useEffect(() => {
-    if (!location.hash) window.scrollTo(0, 0);
+    const pathnameChanged = prevPathname.current !== location.pathname;
+    prevPathname.current = location.pathname;
+    if (pathnameChanged && !location.hash) window.scrollTo(0, 0);
     setAccountOpen(false);
     setMobileSearch(false);
   }, [location.pathname, location.search, location.hash]);

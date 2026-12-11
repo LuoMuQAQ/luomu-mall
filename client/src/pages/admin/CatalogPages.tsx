@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent, FormEvent } from "react";
 import { ImagePlus, Plus, Upload, X } from "lucide-react";
 import { useSearchParams } from "react-router";
@@ -42,6 +42,7 @@ interface ProductRow {
   minPriceCents: number | null;
   skuCount: number;
   stock: number | string | null;
+  lowStockSkuCount?: number | string | null;
 }
 
 type Sku = {
@@ -146,6 +147,14 @@ function ImageUploader({
   setUploading: (state: boolean) => void;
 }) {
   const upload = useAction();
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   function receive(files: FileList | null, kind: "cover" | "gallery") {
     if (!files?.length || blocked || upload.busy) return;
@@ -163,11 +172,12 @@ function ImageUploader({
             method: "POST",
             body: form,
           });
+          if (!mounted.current) return;
           if (kind === "cover") changeCover(url);
           else changeGallery((current) => [...current, url]);
         }
       } finally {
-        setUploading(false);
+        if (mounted.current) setUploading(false);
       }
     }, "图片已上传，保存商品后生效。");
   }
@@ -262,10 +272,12 @@ function ImageUploader({
 
 function ProductForm({
   product,
+  expectedProductId,
   categories,
   saved,
 }: {
   product?: Product;
+  expectedProductId?: number;
   categories: Category[];
   saved: () => void;
 }) {
@@ -277,7 +289,8 @@ function ProductForm({
   const [uploading, setUploading] = useState(false);
   const action = useAction();
   const stockAction = useAction();
-  const busy = action.busy || stockAction.busy || uploading;
+  const identityMismatch = product?.id !== expectedProductId;
+  const busy = action.busy || stockAction.busy || uploading || identityMismatch;
 
   function update(key: string, patch: Partial<EditableSku>) {
     setSkus((current) => current.map((item) => (item.key === key ? { ...item, ...patch } : item)));
@@ -285,8 +298,11 @@ function ProductForm({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (identityMismatch) return;
+    const targetId = expectedProductId;
     const form = new FormData(event.currentTarget);
     void action.run(async () => {
+      if (product?.id !== targetId) throw new Error("商品记录已切换，请重新打开后再保存。");
       const body = {
         spuCode: str(form, "spuCode"),
         categoryId: Number(str(form, "categoryId")),
@@ -312,8 +328,8 @@ function ProductForm({
           isActive: sku.isActive,
         })),
       };
-      await api("/admin/products" + (product ? "/" + product.id : ""), {
-        method: product ? "PUT" : "POST",
+      await api("/admin/products" + (targetId !== undefined ? "/" + targetId : ""), {
+        method: targetId !== undefined ? "PUT" : "POST",
         json: body,
       });
       saved();
@@ -403,7 +419,15 @@ function ProductForm({
         {skus.map((sku, index) => (
           <section className="adm-sku-block" key={sku.key}>
             <header>
-              <strong>{sku.skuCode || `新规格 ${index + 1}`}</strong>
+              <strong>
+                {sku.skuCode || `新规格 ${index + 1}`}
+                {sku.isActive &&
+                  sku.stock !== "" &&
+                  sku.threshold !== "" &&
+                  Number(sku.stock) <= Number(sku.threshold) && (
+                    <span className="adm-low-pill">低库存（≤ 阈值 {sku.threshold}）</span>
+                  )}
+              </strong>
               {sku.id === undefined && skus.length > 1 && (
                 <button
                   className="adm-text-btn danger"
@@ -517,15 +541,18 @@ function ProductForm({
                   Number(sku.stock) < 0 ||
                   Number(sku.stock) === sku.expectedStock
                 }
-                onClick={() =>
+                onClick={() => {
+                  const targetProductId = expectedProductId;
+                  if (targetProductId === undefined || product?.id !== targetProductId) return;
                   void stockAction.run(async () => {
-                    await api(`/admin/products/${product.id}/skus/${sku.id}/stock`, {
+                    if (product?.id !== targetProductId) throw new Error("商品记录已切换，请重新打开。");
+                    await api(`/admin/products/${targetProductId}/skus/${sku.id}/stock`, {
                       method: "PATCH",
                       json: { stock: Number(sku.stock), expectedStock: sku.expectedStock },
                     });
                     update(sku.key, { expectedStock: Number(sku.stock) });
-                  }, `${sku.skuCode} 库存已更新。`)
-                }
+                  }, `${sku.skuCode} 库存已更新。`);
+                }}
               >
                 单独保存库存
               </button>
@@ -557,18 +584,44 @@ export function CatalogPage() {
   const [page, setPage] = useState(1);
   const [params, setParams] = useSearchParams();
   const edit = params.get("edit");
-  const list = useResource<Page<ProductRow>>("/admin/products" + query({ ...filters, page }));
-  const cat = useResource<Category[]>("/admin/categories");
-  const detail = useResource<Product>(
-    edit && edit !== "new" ? "/admin/products/" + encodeURIComponent(edit) : null,
+  const lowStockOnly = params.get("lowStock") === "1";
+  const editId =
+    edit && edit !== "new" && /^[1-9]\d*$/.test(edit) && Number.isSafeInteger(Number(edit))
+      ? Number(edit)
+      : undefined;
+  const validEdit = edit === "new" || editId !== undefined;
+  const list = useResource<Page<ProductRow>>(
+    "/admin/products" + query({ ...filters, lowStock: lowStockOnly ? "1" : undefined, page }),
+    {
+      keepPreviousData: true,
+    },
   );
+  const cat = useResource<Category[]>("/admin/categories");
+  const detail = useResource<Product>(editId !== undefined ? "/admin/products/" + editId : null);
   const action = useAction();
 
   function open(id: string | number) {
-    setParams({ edit: String(id) });
+    setParams((existing) => {
+      const next = new URLSearchParams(existing);
+      next.set("edit", String(id));
+      return next;
+    });
   }
   function close() {
-    setParams({});
+    setParams((existing) => {
+      const next = new URLSearchParams(existing);
+      next.delete("edit");
+      return next;
+    });
+  }
+  function toggleLowStock(checked: boolean) {
+    setPage(1);
+    setParams((existing) => {
+      const next = new URLSearchParams(existing);
+      if (checked) next.set("lowStock", "1");
+      else next.delete("lowStock");
+      return next;
+    });
   }
 
   return (
@@ -584,25 +637,35 @@ export function CatalogPage() {
       />
       <Feedback error={action.error} notice={action.notice} />
       <div className="adm-surface">
-        <FilterForm
-          apply={(value) => {
-            setPage(1);
-            setFilters(value);
-          }}
-        >
-          <input name="keyword" aria-label="搜索商品" placeholder="搜索商品名称或 SPU" />
-          <select name="categoryId" aria-label="商品分类">
-            <option value="">全部分类</option>
-            {cat.data?.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name}
-              </option>
-            ))}
-          </select>
-          <select name="status" aria-label="商品状态">
-            <Options values={productStatuses} all="全部状态" />
-          </select>
-        </FilterForm>
+        <div className="adm-split-bar">
+          <FilterForm
+            apply={(value) => {
+              setPage(1);
+              setFilters(value);
+            }}
+          >
+            <input name="keyword" aria-label="搜索商品" placeholder="搜索商品名称或 SPU" />
+            <select name="categoryId" aria-label="商品分类">
+              <option value="">全部分类</option>
+              {cat.data?.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+            <select name="status" aria-label="商品状态">
+              <Options values={productStatuses} all="全部状态" />
+            </select>
+          </FilterForm>
+          <label className="adm-check adm-low-filter">
+            <input
+              type="checkbox"
+              checked={lowStockOnly}
+              onChange={(event) => toggleLowStock(event.target.checked)}
+            />
+            <span>仅看低库存预警</span>
+          </label>
+        </div>
 
         <Progress {...list} retry={list.reload}>
           {list.data && (
@@ -630,7 +693,15 @@ export function CatalogPage() {
                   money(item.minPriceCents),
                   <span>
                     {number(item.stock)}
-                    <small>{number(item.skuCount)} 个规格</small>
+                    <small>
+                      {number(item.skuCount)} 个规格
+                      {Number(item.lowStockSkuCount) > 0 && (
+                        <span className="adm-low-tag">
+                          {" "}
+                          · {number(item.lowStockSkuCount)} 个低库存
+                        </span>
+                      )}
+                    </small>
                   </span>,
                   <div className="adm-row-actions">
                     <button type="button" className="adm-text-btn" onClick={() => open(item.id)}>
@@ -680,24 +751,32 @@ export function CatalogPage() {
       {edit && (
         <Drawer key={edit} title={edit === "new" ? "新增商品" : "编辑商品"} close={close}>
           <Progress
-            loading={cat.loading || detail.loading}
-            error={cat.error || detail.error}
-            retry={() => {
-              cat.reload();
-              detail.reload();
-            }}
+            loading={validEdit && (cat.loading || detail.loading)}
+            error={!validEdit ? "商品编号无效。" : cat.error || detail.error}
+            retry={
+              validEdit
+                ? () => {
+                    cat.reload();
+                    detail.reload();
+                  }
+                : undefined
+            }
           >
-            {cat.data && (edit === "new" || detail.data) && (
-              <ProductForm
-                product={detail.data}
-                categories={cat.data}
-                saved={() => {
-                  close();
-                  setPage(1);
-                  list.reload();
-                }}
-              />
-            )}
+            {validEdit &&
+              cat.data &&
+              (edit === "new" || (detail.data && detail.data.id === editId)) && (
+                <ProductForm
+                  key={edit === "new" ? "new" : `product-${detail.data!.id}`}
+                  product={edit === "new" ? undefined : detail.data}
+                  expectedProductId={edit === "new" ? undefined : editId}
+                  categories={cat.data}
+                  saved={() => {
+                    close();
+                    setPage(1);
+                    list.reload();
+                  }}
+                />
+              )}
           </Progress>
         </Drawer>
       )}
@@ -1083,10 +1162,12 @@ export function CouponsPage() {
 
       {edit && (
         <Drawer
+          key={edit === "new" ? "new" : `coupon-${edit.id}`}
           title={edit === "new" ? "新增优惠券" : "编辑优惠券"}
           close={() => setEdit(null)}
         >
           <CouponForm
+            key={edit === "new" ? "new" : `coupon-${edit.id}`}
             coupon={edit === "new" ? undefined : edit}
             saved={() => {
               setEdit(null);

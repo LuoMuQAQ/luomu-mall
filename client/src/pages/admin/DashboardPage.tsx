@@ -3,6 +3,7 @@ import {
   ArrowRight,
   CalendarDays,
   ChartNoAxesCombined,
+  CircleCheck,
   CircleDollarSign,
   Eye,
   Package,
@@ -109,7 +110,6 @@ export default function DashboardPage() {
   const categorySales = [...(data?.categories.filter((item) => item.gmvCents > 0) ?? [])].sort(
     (a, b) => b.gmvCents - a.gmvCents,
   );
-  const lowStockThreshold = data?.lowStock[0]?.threshold;
 
   const primaryMetrics = data
     ? [
@@ -209,21 +209,27 @@ export default function DashboardPage() {
               className={
                 data.lowStockCount > 0 ? "adm-surface adm-todo is-alert" : "adm-surface adm-todo is-ok"
               }
-              aria-label="待处理事项"
+              aria-label={data.lowStockCount > 0 ? "待处理事项" : "库存状态"}
             >
-              <TriangleAlert size={18} aria-hidden="true" className="adm-todo-icon" />
+              {data.lowStockCount > 0 ? (
+                <TriangleAlert size={18} aria-hidden="true" className="adm-todo-icon" />
+              ) : (
+                <CircleCheck size={18} aria-hidden="true" className="adm-todo-icon" />
+              )}
               <div className="adm-todo-copy">
-                <h2>待处理事项 · 低库存</h2>
+                <h2>{data.lowStockCount > 0 ? "待处理事项 · 低库存" : "库存状态正常"}</h2>
                 <p>
                   {data.lowStockCount > 0
-                    ? `${number(data.lowStockCount)} 个在售规格库存低于阈值${
-                        lowStockThreshold !== undefined ? `（≤ ${number(lowStockThreshold)} 件）` : ""
-                      }，建议优先补货。`
-                    : "暂无低库存规格，在售库存状态正常。"}
+                    ? `${number(data.lowStockCount)} 个在售规格库存低于或等于各自预警阈值，建议优先补货。`
+                    : "暂无低库存规格，全部在售规格库存高于各自预警阈值。"}
                 </p>
               </div>
-              <Link className="adm-btn" to="/admin/products">
-                处理低库存 <ArrowRight size={14} aria-hidden="true" />
+              <Link
+                className="adm-btn"
+                to={data.lowStockCount > 0 ? "/admin/products?lowStock=1" : "/admin/products"}
+              >
+                {data.lowStockCount > 0 ? "处理低库存" : "查看商品库存"}{" "}
+                <ArrowRight size={14} aria-hidden="true" />
               </Link>
             </section>
 
@@ -365,33 +371,53 @@ export default function DashboardPage() {
                   )}
                 </section>
 
-                <section className="adm-surface adm-panel adm-stock-panel">
+                <section className="adm-surface adm-panel adm-stock-panel" id="adm-low-stock-panel">
                   <header className="adm-panel-head">
                     <div>
                       <h2>低库存预警</h2>
-                      <p>{number(data.lowStockCount)} 个在售规格低于阈值</p>
+                      <p>
+                        {data.lowStockCount > 0
+                          ? `${number(data.lowStockCount)} 个在售规格低于或等于各自阈值`
+                          : "全部在售规格库存正常"}
+                      </p>
                     </div>
-                    <Link className="adm-text-btn" to="/admin/products">
-                      处理 <ArrowRight size={14} aria-hidden="true" />
+                    <Link
+                      className="adm-text-btn"
+                      to={data.lowStockCount > 0 ? "/admin/products?lowStock=1" : "/admin/products"}
+                    >
+                      {data.lowStockCount > 0 ? "处理全部" : "查看商品"}{" "}
+                      <ArrowRight size={14} aria-hidden="true" />
                     </Link>
                   </header>
                   {data.lowStock.length > 0 ? (
-                    <ul className="adm-stock-list">
-                      {data.lowStock.slice(0, 5).map((item) => (
-                        <li key={item.id}>
-                          <Link className="adm-item-cell" to={`/admin/products?edit=${item.productId}`}>
-                            <Thumbnail src={item.coverUrl} />
-                            <span>
-                              <strong>{item.title}</strong>
-                              <small>
-                                {item.specSummary} · {item.skuCode}
-                              </small>
+                    <>
+                      <ul className="adm-stock-list">
+                        {data.lowStock.slice(0, 5).map((item) => (
+                          <li key={item.id}>
+                            <Link
+                              className="adm-item-cell"
+                              to={`/admin/products?lowStock=1&edit=${item.productId}`}
+                            >
+                              <Thumbnail src={item.coverUrl} />
+                              <span>
+                                <strong>{item.title}</strong>
+                                <small>
+                                  {item.specSummary} · {item.skuCode}
+                                </small>
+                              </span>
+                            </Link>
+                            <span className="adm-stock-pill">
+                              余 {number(item.stock)} / 阈值 {number(item.threshold)}
                             </span>
-                          </Link>
-                          <span className="adm-stock-pill">{number(item.stock)} 件</span>
-                        </li>
-                      ))}
-                    </ul>
+                          </li>
+                        ))}
+                      </ul>
+                      {data.lowStockCount > 5 && (
+                        <p className="adm-stock-more">
+                          仅列示库存最紧缺的前 5 项，点右上角筛选全部 {number(data.lowStockCount)} 项。
+                        </p>
+                      )}
+                    </>
                   ) : (
                     <div className="adm-empty-box">当前没有低库存规格。</div>
                   )}

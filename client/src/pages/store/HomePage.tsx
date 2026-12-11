@@ -6,7 +6,7 @@ import { date, money, number } from "../../lib/format";
 import { categoryIcons, ProductsGrid, SectionHeading, useCopyCoupon } from "./ProductCard";
 import { useStore } from "./StoreContext";
 import { couponValue, Empty, Feedback, ProductImage, ResourceState } from "./StoreUI";
-import type { Page, ProductDetail, ProductSummary } from "./types";
+import type { Page, ProductSummary } from "./types";
 
 type HomeSort = "sales" | "rating" | "price_asc" | "newest";
 
@@ -42,14 +42,15 @@ export function HomePage() {
   const [sort, setSort] = useState<HomeSort>("sales");
   const leadRes = useResource<Page<ProductSummary>>("/catalog/products?sort=sales&pageSize=1");
   const lead = leadRes.data?.items[0];
-  const leadDetail = useResource<ProductDetail>(lead ? `/catalog/products/${lead.id}` : null);
-  const shelf = useResource<Page<ProductSummary>>(`/catalog/products?sort=${sort}&pageSize=8`);
+  const shelf = useResource<Page<ProductSummary>>(`/catalog/products?sort=${sort}&pageSize=8`, {
+    keepPreviousData: true,
+  });
   const catalog = useResource<Page<ProductSummary>>("/catalog/products?pageSize=100");
   const copy = useCopyCoupon();
   const quickAdd = useAction();
 
-  const availableSkus = (leadDetail.data?.skus ?? []).filter((sku) => sku.stock > 0);
-  const singleSku = availableSkus.length === 1 ? availableSkus[0] : undefined;
+  const singleSku = lead?.quickBuySku ?? undefined;
+  const leadSoldOut = Boolean(lead && lead.totalStock <= 0);
 
   const topCategories = categories.filter(({ parentId }) => parentId === null);
   const byCode = new Map((catalog.data?.items ?? []).map((item) => [item.spuCode, item]));
@@ -84,19 +85,32 @@ export function HomePage() {
         <div className="lm-hero-copy">
           <h1 id="home-hero-title">让书桌更利落</h1>
           <p className="lm-hero-sub">键盘、支架、理线盒和台灯，凑齐一套顺手好用的桌面。</p>
-          {deskItems.length > 0 ? (
-            <div className="lm-hero-actions">
-              <Link className="lm-btn primary lm-hero-cta" to={`/products/${deskItems[0].id}`}>
-                选购书桌好物 <ArrowRight size={16} aria-hidden="true" />
-              </Link>
-              {officeCategory && (
-                <Link className="lm-hero-more" to={`/products?categoryId=${officeCategory.id}`}>
-                  先逛数码办公
+          {catalog.loading ? (
+            <p className="lm-muted lm-hero-status" role="status">
+              正在加载本期书桌推荐…
+            </p>
+          ) : catalog.error && !catalog.data ? (
+            <ResourceState error={catalog.error} retry={catalog.reload} />
+          ) : deskItems.length > 0 ? (
+            <>
+              <div className="lm-hero-actions">
+                <Link className="lm-btn primary lm-hero-cta" to="/products?topic=desk">
+                  选购书桌好物 <ArrowRight size={16} aria-hidden="true" />
                 </Link>
+                {officeCategory && (
+                  <Link className="lm-hero-more" to={`/products?categoryId=${officeCategory.id}`}>
+                    先逛数码办公
+                  </Link>
+                )}
+              </div>
+              {deskItems.length < deskCodes.length && (
+                <p className="lm-muted lm-hero-status">
+                  本期 {number(deskCodes.length)} 款书桌好物中，当前 {number(deskItems.length)} 款在售有货（其余暂缺或已下架）。
+                </p>
               )}
-            </div>
+            </>
           ) : (
-            <p className="lm-muted">本期书桌主题暂无可售商品，可从下方分类开始逛。</p>
+            <p className="lm-muted lm-hero-status">本期书桌主题暂无可售商品，可从下方分类开始逛。</p>
           )}
         </div>
         {deskItems.length > 0 && (
@@ -160,12 +174,26 @@ export function HomePage() {
           </label>
         </div>
         <div className="lm-shelf-region" aria-busy={shelf.refreshing || undefined}>
-          <ResourceState {...shelf} retry={shelf.reload} />
+          {shelf.error && shelf.data && shelf.stale ? (
+            <div className="lm-stale-banner" role="alert">
+              <div className="lm-stale-copy">
+                <strong>当前显示上次结果</strong>
+                <span>{shelf.error}</span>
+              </div>
+              <button type="button" className="lm-btn compact" onClick={shelf.reload}>
+                重试
+              </button>
+            </div>
+          ) : (
+            <ResourceState loading={shelf.loading} error={shelf.error} retry={shelf.reload} />
+          )}
           {shelf.data &&
             (shelf.data.items.length > 0 ? (
-              <ProductsGrid products={shelf.data.items} eager />
+              <div className={shelf.stale && !shelf.refreshing ? "lm-grid-stale" : undefined}>
+                <ProductsGrid products={shelf.data.items} eager />
+              </div>
             ) : (
-              <Empty title="暂无在售商品" />
+              !shelf.error && <Empty title="暂无在售商品" />
             ))}
         </div>
       </section>
@@ -192,7 +220,11 @@ export function HomePage() {
                   </strong>
                   {lead.subtitle && <span className="lm-offer-sub">{lead.subtitle}</span>}
                 </div>
-                {singleSku ? (
+                {leadSoldOut ? (
+                  <Link className="lm-btn lm-offer-cta" to={`/products/${lead.id}`}>
+                    暂时售罄 · 查看详情 <ArrowRight size={14} aria-hidden="true" />
+                  </Link>
+                ) : singleSku ? (
                   <button
                     type="button"
                     className="lm-btn lm-offer-cta"
@@ -210,6 +242,8 @@ export function HomePage() {
                   </Link>
                 )}
               </>
+            ) : leadRes.error ? (
+              <ResourceState error={leadRes.error} retry={leadRes.reload} />
             ) : (
               <span className="lm-muted">
                 {leadRes.loading ? "正在加载热销单品…" : "浏览落木全部在售日常器物"}
@@ -228,8 +262,10 @@ export function HomePage() {
                   <li className="lm-voucher" key={coupon.code}>
                     <strong className="lm-voucher-val">{couponValue(coupon)}</strong>
                     <span className="lm-voucher-cond">
-                      {coupon.minOrderCents > 0 ? `满 ${money(coupon.minOrderCents)}` : "无门槛"} · 至{" "}
-                      {date(coupon.endsAt).slice(0, 10)}
+                      {coupon.minOrderCents > 0 ? `满 ${money(coupon.minOrderCents)}` : "无门槛"}
+                      {coupon.maxDiscountCents !== null && ` · 最高减 ${money(coupon.maxDiscountCents)}`}
+                      {" · 至 "}
+                      {date(coupon.endsAt)}
                     </span>
                     <code className="lm-voucher-code">{coupon.code}</code>
                     <button

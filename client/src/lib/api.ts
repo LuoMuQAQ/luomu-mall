@@ -58,68 +58,85 @@ export function query(values: Record<string, string | number | undefined>): stri
   return params.size ? "?" + params : "";
 }
 
+export interface ResourceOptions {
+  /** Only keep previous path's data during refetch/failure within the same list view. */
+  keepPreviousData?: boolean;
+}
+
 export interface Resource<T> {
-  /** Latest successfully loaded data. Kept on screen while a newer request is in flight or fails. */
+  /** Latest usable data. Matches current path strictly unless keepPreviousData is true. */
   data?: T;
   error?: string;
-  /** True only before any data has loaded for this resource. */
+  /** True only while loading with no data to display. */
   loading: boolean;
-  /** True while a refetch (new path or reload) is running but previous data is still shown. */
+  /** True while a request is in flight for the current path and previous data is still shown. */
   refreshing: boolean;
+  /** True when displayed data belongs to a prior query or precedes a failed reload. */
+  stale: boolean;
   reload: () => void;
 }
 
-export function useResource<T>(path: string | null): Resource<T> {
+export function useResource<T>(path: string | null, options?: ResourceOptions): Resource<T> {
+  const keepPreviousData = options?.keepPreviousData ?? false;
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<{ key: string; path: string; data?: T; error?: string }>();
   const [lastData, setLastData] = useState<{ path: string; data: T }>();
   const [pendingKey, setPendingKey] = useState<string>();
+  const requestSeq = useRef(0);
   const reload = useCallback(() => {
     setRevision((value) => value + 1);
   }, []);
 
   useEffect(() => {
-    if (!path) return;
+    const seq = ++requestSeq.current;
+    if (!path) {
+      setState(undefined);
+      setLastData(undefined);
+      setPendingKey(undefined);
+      return;
+    }
     const key = `${revision}:${path}`;
     const controller = new AbortController();
     setPendingKey(key);
     api<T>(path, { signal: controller.signal })
       .then((data) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || requestSeq.current !== seq) return;
         setState({ key, path, data });
         setLastData({ path, data });
       })
       .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        // Preserve the previous successful data so a failed refetch never blanks the shelf.
-        setState((previous) => ({
-          key,
-          path,
-          error: message(error),
-          data: previous?.data ?? lastData?.data,
-        }));
+        if (controller.signal.aborted || requestSeq.current !== seq) return;
+        setState({ key, path, error: message(error) });
       })
       .finally(() => {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && requestSeq.current === seq) {
           setPendingKey((current) => (current === key ? undefined : current));
         }
       });
     return () => controller.abort();
-    // lastData is read only as a fallback snapshot when a request fails.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, revision]);
 
-  if (!path) return { loading: false, refreshing: false, reload };
-  const settled = state?.path === path ? state : undefined;
-  const data = settled?.data ?? lastData?.data;
-  const refreshing = Boolean(
-    pendingKey === `${revision}:${path}` || (settled === undefined && state !== undefined),
-  );
+  if (!path) return { loading: false, refreshing: false, stale: false, reload };
+  const currentKey = `${revision}:${path}`;
+  const currentSettled = state?.key === currentKey ? state : undefined;
+  const samePath = state?.path === path ? state : undefined;
+  const data = keepPreviousData
+    ? (currentSettled?.data ?? samePath?.data ?? lastData?.data)
+    : (currentSettled?.data ?? samePath?.data);
+  const dataPath =
+    currentSettled?.data !== undefined || samePath?.data !== undefined
+      ? path
+      : keepPreviousData
+        ? lastData?.path
+        : undefined;
+  const error = currentSettled?.error;
+  const inFlight = pendingKey === currentKey || currentSettled === undefined;
   return {
     data,
-    error: settled?.error,
-    loading: data === undefined && !settled?.error,
-    refreshing: data !== undefined && refreshing,
+    error,
+    loading: data === undefined && !error,
+    refreshing: data !== undefined && !error && inFlight,
+    stale: Boolean(data !== undefined && (dataPath !== path || error !== undefined)),
     reload,
   };
 }

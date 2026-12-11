@@ -94,6 +94,7 @@ export function ProductsPage() {
   const [params, setParams] = useSearchParams();
   const { categories, categoryResource } = useStore();
   const keyword = params.get("keyword")?.trim().slice(0, 160) || "";
+  const topic = params.get("topic") === "desk" ? "desk" : undefined;
   const rawCategoryId = Number(params.get("categoryId"));
   const categoryId = Number.isSafeInteger(rawCategoryId) && rawCategoryId > 0 ? rawCategoryId : undefined;
   const activeCategory = categories.find(({ id }) => id === categoryId);
@@ -117,12 +118,14 @@ export function ProductsPage() {
           query({
             keyword,
             categoryId,
+            topic,
             minPriceCents,
             maxPriceCents,
             sort,
             page,
             pageSize: 12,
           }),
+    { keepPreviousData: true },
   );
 
   function update(values: Record<string, string | undefined>) {
@@ -139,7 +142,10 @@ export function ProductsPage() {
 
   const priceApplied = !priceError && (min !== "" || max !== "");
   const appliedCount =
-    (keyword ? 1 : 0) + (categoryId !== undefined ? 1 : 0) + (priceApplied ? 1 : 0);
+    (keyword ? 1 : 0) +
+    (topic ? 1 : 0) +
+    (categoryId !== undefined ? 1 : 0) +
+    (priceApplied ? 1 : 0);
   const priceLabel = priceApplied
     ? min && max
       ? `¥${min} – ¥${max}`
@@ -147,8 +153,15 @@ export function ProductsPage() {
         ? `¥${min} 起`
         : `¥${max} 以内`
     : "";
+  const headingTitle = activeCategory?.name ?? (topic === "desk" ? "书桌好物" : "全部商品");
   function clearAll() {
-    update({ keyword: undefined, categoryId: undefined, minPrice: undefined, maxPrice: undefined });
+    update({
+      keyword: undefined,
+      topic: undefined,
+      categoryId: undefined,
+      minPrice: undefined,
+      maxPrice: undefined,
+    });
   }
   function clearCategory() {
     // Removing a subcategory falls back to its parent; removing a top category clears to 全部.
@@ -161,17 +174,27 @@ export function ProductsPage() {
       <nav className="lm-breadcrumb" aria-label="面包屑导航">
         <Link to="/">首页</Link>
         <ChevronRight size={14} aria-hidden="true" />
-        <span aria-current="page">{activeCategory?.name ?? "全部商品"}</span>
+        <span aria-current="page">{headingTitle}</span>
       </nav>
 
       <header className="lm-page-head">
-        <h1>{activeCategory?.name ?? "全部商品"}</h1>
-        {products.data && !priceError && (
-          <span className="lm-result-count" role="status">
-            共 {number(products.data.total)} 件商品
-            {products.refreshing && <span className="lm-refresh-note">正在更新…</span>}
-          </span>
-        )}
+        <h1>{headingTitle}</h1>
+        {!priceError &&
+          (products.refreshing ? (
+            <span className="lm-result-count" role="status">
+              <span className="lm-refresh-note">正在更新…</span>
+            </span>
+          ) : products.stale && products.error ? (
+            <span className="lm-result-count" role="status">
+              当前显示上次结果
+            </span>
+          ) : (
+            products.data && (
+              <span className="lm-result-count" role="status">
+                共 {number(products.data.total)} 件商品
+              </span>
+            )
+          ))}
       </header>
 
       <section className="lm-filter-panel" aria-label="商品筛选条件">
@@ -252,6 +275,17 @@ export function ProductsPage() {
         {appliedCount > 0 && (
           <div className="lm-applied-filters" aria-label="已用筛选">
             <span className="lm-filter-label">已用筛选</span>
+            {topic === "desk" && (
+              <button
+                type="button"
+                className="lm-pill lm-applied-pill"
+                aria-label="清除专题 书桌好物"
+                onClick={() => update({ topic: undefined })}
+              >
+                <span>专题「书桌好物」</span>
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
             {keyword && (
               <button
                 type="button"
@@ -295,7 +329,24 @@ export function ProductsPage() {
       </section>
 
       <div className="lm-results-region" aria-busy={products.refreshing || undefined}>
-        <ResourceState {...products} retry={products.reload} />
+        {products.refreshing && (
+          <p className="lm-refresh-banner" role="status">
+            正在更新商品列表…
+          </p>
+        )}
+        {products.error && products.data && products.stale ? (
+          <div className="lm-stale-banner" role="alert">
+            <div className="lm-stale-copy">
+              <strong>当前显示上次结果</strong>
+              <span>{products.error}</span>
+            </div>
+            <button type="button" className="lm-btn compact" onClick={products.reload}>
+              重试
+            </button>
+          </div>
+        ) : (
+          <ResourceState loading={products.loading} error={products.error} retry={products.reload} />
+        )}
         {priceError ? (
           <Empty title="价格条件有误">
             <p>{priceError}已输入的价格不会生效，请修正后重新筛选，或清除价格条件。</p>
@@ -308,9 +359,14 @@ export function ProductsPage() {
             </button>
           </Empty>
         ) : products.data?.items.length ? (
-          <ProductsGrid products={products.data.items} />
+          <div className={products.stale && !products.refreshing ? "lm-grid-stale" : undefined}>
+            <ProductsGrid products={products.data.items} />
+          </div>
         ) : (
-          products.data && (
+          products.data &&
+          !products.error &&
+          !products.stale &&
+          !products.refreshing && (
             <Empty title="未找到匹配商品">
               <p>当前条件没有匹配的商品，可以放宽价格、清除某个条件，或换个关键词重新搜索。</p>
               <div className="lm-actions">
@@ -340,7 +396,7 @@ export function ProductsPage() {
         )}
       </div>
 
-      {products.data && (
+      {products.data && !products.stale && !products.refreshing && !products.error && !priceError && (
         <Pagination
           page={page}
           totalPages={products.data.totalPages}

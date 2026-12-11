@@ -21,6 +21,7 @@ const buyers = [];
 const uploaded = [];
 const productImages = [];
 const couponCode = "FIX-" + key;
+const directCouponCode = "FIXD-" + key;
 let server, base, staff, categoryId, productId, lowProductId, regularSku, scarceSku;
 let nestedCategory;
 
@@ -97,7 +98,9 @@ before(async () => {
   regularSku = await sku(productId, "FIX-R-" + key, 32900, 20);
   scarceSku = await sku(lowProductId, "FIX-S-" + key, 4900, 2);
   await write(pool, `INSERT INTO lm_coupons (code, title, discount_type, discount_value, min_order_cents, total_quota, starts_at, ends_at)
-    VALUES (?, '集成测试券', 'FIXED', 2000, 19900, 1, NOW() - INTERVAL 1 DAY, NOW() + INTERVAL 1 DAY)`, [couponCode]);
+    VALUES (?, '集成测试券', 'FIXED', 2000, 19900, 1, NOW() - INTERVAL 1 DAY, NOW() + INTERVAL 1 DAY),
+           (?, '立即购买测试券', 'FIXED', 2000, 19900, 5, NOW() - INTERVAL 1 DAY, NOW() + INTERVAL 1 DAY)`,
+  [couponCode, directCouponCode]);
   const staffEmail = "staff@" + domain;
   await write(pool, "INSERT INTO lm_users (email, nickname, password_hash, role) VALUES (?, '订单管理员', ?, 'STAFF')",
     [staffEmail, await bcrypt.hash(password, 10)]);
@@ -127,7 +130,7 @@ after(async () => {
     await write(pool, `DELETE FROM lm_browse_logs WHERE user_id IN (${fixtureUsers})`, [emailPattern]);
     await write(pool, `DELETE FROM lm_orders WHERE user_id IN (${fixtureUsers})`, [emailPattern]);
     await write(pool, "DELETE FROM lm_users WHERE email LIKE ?", [emailPattern]);
-    await write(pool, "DELETE FROM lm_coupons WHERE code = ?", [couponCode]);
+    await write(pool, "DELETE FROM lm_coupons WHERE code IN (?, ?)", [couponCode, directCouponCode]);
     if (categoryId) {
       await write(pool, "DELETE FROM lm_product_skus WHERE product_id IN (SELECT id FROM lm_products WHERE category_id IN (?, ?))", [categoryId, nestedCategory ?? categoryId]);
       await write(pool, "DELETE FROM lm_products WHERE category_id IN (?, ?)", [categoryId, nestedCategory ?? categoryId]);
@@ -375,6 +378,263 @@ test("按日报表、品类与订单实付对账，CSV 下载保留表头和 BOM
     if (header === "成交") assert.ok(bytes.includes(Buffer.from("实付金额")));
     else assert.ok(bytes.includes(Buffer.from(header)));
   }
+});
+
+test("P1-1 回归：后台订单发货与商品编辑严格绑定当前记录", async () => {
+  const buyer = buyers[2];
+  const cartA = await addCart(buyer, regularSku, 1);
+  const { data: orderA } = await checkout(buyer, cartA.id);
+  const cartB = await addCart(buyer, regularSku, 1);
+  const { data: orderB } = await checkout(buyer, cartB.id);
+  await request(`/orders/${orderA.orderNo}/pay`, { method: "POST", cookie: buyer.cookie });
+  await request(`/orders/${orderB.orderNo}/pay`, { method: "POST", cookie: buyer.cookie });
+
+  // 仅对 B 发货，A 仍保持 PAID 且物流信息为空
+  await request(`/admin/orders/${orderB.orderNo}/ship`, {
+    method: "POST",
+    cookie: staff.cookie,
+    body: { carrier: "顺丰速运", trackingNo: "SF-" + key },
+  });
+  const { data: detailA } = await request(`/admin/orders/${orderA.orderNo}`, { cookie: staff.cookie });
+  const { data: detailB } = await request(`/admin/orders/${orderB.orderNo}`, { cookie: staff.cookie });
+  assert.equal(detailA.status, "PAID");
+  assert.equal(detailA.trackingNo, null);
+  assert.equal(detailB.status, "SHIPPED");
+  assert.equal(detailB.trackingNo, "SF-" + key);
+
+  // 商品 B 更新不串改 A，且跨商品 SKU 提交被拒绝
+  const { data: prodA } = await request(`/admin/products/${productId}`, { cookie: staff.cookie });
+  const { data: prodB } = await request(`/admin/products/${lowProductId}`, { cookie: staff.cookie });
+  await request(`/admin/products/${lowProductId}`, {
+    method: "PUT",
+    cookie: staff.cookie,
+    expect: 400,
+    body: {
+      spuCode: prodB.spuCode,
+      categoryId: prodB.categoryId,
+      title: prodB.title,
+      subtitle: prodB.subtitle,
+      brand: prodB.brand,
+      description: prodB.description,
+      status: prodB.status,
+      coverUrl: prodB.coverUrl,
+      gallery: prodB.gallery ?? [],
+      skus: prodA.skus.map((sku) => ({
+        ...sku,
+        isActive: Boolean(sku.isActive),
+        expectedStock: sku.stock,
+      })),
+    },
+  });
+  const { data: prodAAfter } = await request(`/admin/products/${productId}`, { cookie: staff.cookie });
+  assert.equal(prodAAfter.title, prodA.title);
+});
+
+test("P1-2 回归：新增非默认地址 B 后试算与下单快照严格使用 B", async () => {
+  const buyer = buyers[2];
+  const addrB = await addAddress(buyer, {
+    recipientName: "收货人B",
+    phone: "13900001111",
+    province: "浙江省",
+    city: "杭州市",
+    district: "西湖区",
+    detail: "新地址B 88号",
+    isDefault: false,
+  });
+  assert.equal(addrB.isDefault, 0);
+
+  const cart = await addCart(buyer, regularSku, 1);
+  const { data: preview } = await request("/orders/preview", {
+    method: "POST",
+    cookie: buyer.cookie,
+    body: { addressId: addrB.id, cartItemIds: [cart.id] },
+  });
+  assert.equal(preview.address.recipientName, "收货人B");
+  assert.equal(preview.address.detail, "新地址B 88号");
+
+  const { data: order } = await request("/orders", {
+    method: "POST",
+    cookie: buyer.cookie,
+    expect: 201,
+    body: { addressId: addrB.id, cartItemIds: [cart.id] },
+  });
+  const { data: orderDetail } = await request(`/orders/${order.orderNo}`, { cookie: buyer.cookie });
+  assert.equal(orderDetail.address.recipientName, "收货人B");
+  assert.equal(orderDetail.address.detail, "新地址B 88号");
+
+  // 缺失/越权地址不回退到默认地址 A
+  await request("/orders/preview", {
+    method: "POST",
+    cookie: buyer.cookie,
+    expect: 404,
+    body: { addressId: 99999999, cartItemIds: [cart.id] },
+  });
+});
+
+test("P1-3 回归：「立即购买」仅下单所选 SKU 与件数且完全保留购物袋原状态", async () => {
+  const buyer = buyers[3];
+  await request("/cart", { method: "DELETE", cookie: buyer.cookie, expect: 204 });
+  const secondSku = (await write(pool, `INSERT INTO lm_product_skus
+    (product_id, sku_code, spec_json, spec_summary, price_cents, cost_cents, stock)
+    VALUES (?, ?, JSON_OBJECT('颜色', '白'), '白', 15900, 8000, 10)`, [productId, "FIX-B-" + key])).insertId;
+
+  // 购物袋已有 SKU A 两件（未勾选），另有 SKU B 一件（已勾选）
+  const cartA = await addCart(buyer, regularSku, 2);
+  await request(`/cart/items/${cartA.id}`, { method: "PATCH", cookie: buyer.cookie, body: { selected: false } });
+  const cartB = await addCart(buyer, secondSku, 1);
+
+  const stockBefore = await stock(regularSku);
+
+  // 立即购买 SKU A 1 件并叠加优惠券试算
+  const { data: preview } = await request("/orders/preview", {
+    method: "POST",
+    cookie: buyer.cookie,
+    body: { addressId: buyer.addressId, skuId: regularSku, quantity: 1, couponCode: directCouponCode },
+  });
+  assert.equal(preview.items.length, 1);
+  assert.equal(preview.items[0].skuId, regularSku);
+  assert.equal(preview.items[0].quantity, 1);
+  assert.equal(preview.subtotalCents, 32900);
+  assert.equal(preview.payableAmountCents, 30900);
+
+  // 禁止混传 cartItemIds 与 skuId
+  await request("/orders/preview", {
+    method: "POST",
+    cookie: buyer.cookie,
+    expect: 400,
+    body: { addressId: buyer.addressId, cartItemIds: [cartB.id], skuId: regularSku, quantity: 1 },
+  });
+
+  // 库存不足失败时不改动库存和购物袋
+  await request("/orders", {
+    method: "POST",
+    cookie: buyer.cookie,
+    expect: 409,
+    body: { addressId: buyer.addressId, skuId: regularSku, quantity: stockBefore + 1 },
+  });
+  assert.equal(await stock(regularSku), stockBefore);
+
+  // 立即购买下单（故意传入伪造价格校验后端重算）
+  const { data: order } = await request("/orders", {
+    method: "POST",
+    cookie: buyer.cookie,
+    expect: 201,
+    body: {
+      addressId: buyer.addressId,
+      skuId: regularSku,
+      quantity: 1,
+      couponCode: directCouponCode,
+      payableAmountCents: 1,
+    },
+  });
+  assert.equal(order.payableAmountCents, 30900);
+  assert.equal(await stock(regularSku), stockBefore - 1);
+
+  const { data: orderDetail } = await request(`/orders/${order.orderNo}`, { cookie: buyer.cookie });
+  assert.equal(orderDetail.items.length, 1);
+  assert.equal(orderDetail.items[0].skuId, regularSku);
+  assert.equal(orderDetail.items[0].quantity, 1);
+  assert.equal(orderDetail.items[0].subtotalCents, 32900);
+
+  // 验证购物袋原记录（A=2未勾选，B=1已勾选）纹丝不动
+  const { data: cartAfter } = await request("/cart", { cookie: buyer.cookie });
+  assert.equal(cartAfter.items.length, 2);
+  const rowA = cartAfter.items.find((item) => item.skuId === regularSku);
+  const rowB = cartAfter.items.find((item) => item.skuId === secondSku);
+  assert.equal(rowA.quantity, 2);
+  assert.equal(rowA.selected, false);
+  assert.equal(rowB.quantity, 1);
+  assert.equal(rowB.selected, true);
+
+  // 当 A 在购物袋已勾选时再测一次立即购买 1 件
+  await request(`/cart/items/${cartA.id}`, { method: "PATCH", cookie: buyer.cookie, body: { selected: true } });
+  const { data: order2 } = await request("/orders", {
+    method: "POST",
+    cookie: buyer.cookie,
+    expect: 201,
+    body: { addressId: buyer.addressId, skuId: regularSku, quantity: 1 },
+  });
+  const { data: detail2 } = await request(`/orders/${order2.orderNo}`, { cookie: buyer.cookie });
+  assert.equal(detail2.items[0].quantity, 1);
+  // 取消立即购买订单不改动购物袋记录
+  await request(`/orders/${order2.orderNo}/cancel`, { method: "POST", cookie: buyer.cookie });
+  const { data: cartFinal } = await request("/cart", { cookie: buyer.cookie });
+  const rowAFinal = cartFinal.items.find((item) => item.skuId === regularSku);
+  assert.equal(rowAFinal.quantity, 2);
+  assert.equal(rowAFinal.selected, true);
+
+  // 购物袋为空/不含目标 SKU 时立即购买依然正常下单且购物袋保持为空
+  await request("/cart", { method: "DELETE", cookie: buyer.cookie, expect: 204 });
+  const { data: order3 } = await request("/orders", {
+    method: "POST",
+    cookie: buyer.cookie,
+    expect: 201,
+    body: { addressId: buyer.addressId, skuId: secondSku, quantity: 1 },
+  });
+  const { data: detail3 } = await request(`/orders/${order3.orderNo}`, { cookie: buyer.cookie });
+  assert.equal(detail3.items[0].skuId, secondSku);
+  assert.equal(detail3.items[0].quantity, 1);
+  assert.equal((await request("/cart", { cookie: buyer.cookie })).data.items.length, 0);
+});
+
+test("P2 回归：首页摘要不计详情浏览、可购起价与价格筛选及后台低库存筛选一致", async () => {
+  const buyer = buyers[4];
+  const created = await write(pool, `INSERT INTO lm_products (category_id, spu_code, title, brand, description, status)
+    VALUES (?, ?, ?, '落木测试', '可购起价测试', 'ON_SALE')`, [categoryId, "FIX-PRICE-" + key, "起价样本 " + key]);
+  const testPid = created.insertId;
+  const zeroSku = (await write(pool, `INSERT INTO lm_product_skus
+    (product_id, sku_code, spec_json, spec_summary, price_cents, cost_cents, stock, low_stock_threshold)
+    VALUES (?, ?, JSON_OBJECT('规格', '99元无货'), '99元无货', 9900, 5000, 0, 2)`, [testPid, "FIX-P0-" + key])).insertId;
+  const availSku = (await write(pool, `INSERT INTO lm_product_skus
+    (product_id, sku_code, spec_json, spec_summary, price_cents, cost_cents, stock, low_stock_threshold)
+    VALUES (?, ?, JSON_OBJECT('规格', '199元有货'), '199元有货', 19900, 9000, 5, 8)`, [testPid, "FIX-P1-" + key])).insertId;
+
+  const [beforeViews] = await rows(pool, "SELECT view_count AS views FROM lm_products WHERE id = ?", [testPid]);
+  assert.equal(beforeViews.views, 0);
+
+  // 调用列表摘要不增加 PRODUCT_DETAIL 与 view_count，且返回唯一可购规格与 199 起价
+  const { data: summaryRes } = await request(`/catalog/products?keyword=${encodeURIComponent("起价样本 " + key)}`, { cookie: buyer.cookie });
+  assert.equal(summaryRes.items.length, 1);
+  const summary = summaryRes.items[0];
+  assert.equal(summary.minPriceCents, 19900);
+  assert.equal(summary.maxPriceCents, 19900);
+  assert.equal(summary.inStockSkuCount, 1);
+  assert.deepEqual(summary.quickBuySku, { id: availSku, specSummary: "199元有货", priceCents: 19900, stock: 5 });
+
+  const [afterListViews] = await rows(pool, "SELECT view_count AS views FROM lm_products WHERE id = ?", [testPid]);
+  assert.equal(afterListViews.views, 0);
+  const [detailLogsBefore] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_browse_logs WHERE product_id = ? AND action_type = 'PRODUCT_DETAIL'", [testPid]);
+  assert.equal(detailLogsBefore.total, 0);
+
+  // maxPriceCents=15000 不应命中仅 ¥199 有货的商品；minPriceCents=15000 应命中
+  const { data: under150 } = await request(`/catalog/products?keyword=${encodeURIComponent("起价样本 " + key)}&maxPriceCents=15000`, { cookie: buyer.cookie });
+  assert.equal(under150.items.length, 0);
+  const { data: over150 } = await request(`/catalog/products?keyword=${encodeURIComponent("起价样本 " + key)}&minPriceCents=15000`, { cookie: buyer.cookie });
+  assert.equal(over150.items.length, 1);
+
+  // 后台低库存筛选应命中该商品（5 <= 阈值 8）
+  const { data: lowList } = await request(`/admin/products?lowStock=1&keyword=${encodeURIComponent("起价样本 " + key)}`, { cookie: staff.cookie });
+  assert.equal(lowList.items.length, 1);
+  assert.ok(Number(lowList.items[0].lowStockSkuCount) >= 1);
+
+  // 真正打开详情才记录 PRODUCT_DETAIL 与 view_count
+  await request(`/catalog/products/${testPid}`, { cookie: buyer.cookie });
+  const [afterDetailViews] = await rows(pool, "SELECT view_count AS views FROM lm_products WHERE id = ?", [testPid]);
+  assert.equal(afterDetailViews.views, 1);
+  const [detailLogsAfter] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_browse_logs WHERE product_id = ? AND action_type = 'PRODUCT_DETAIL'", [testPid]);
+  assert.equal(detailLogsAfter.total, 1);
+
+  // 全部售罄时 totalStock=0 且 quickBuySku=null
+  await write(pool, "UPDATE lm_product_skus SET stock = 0 WHERE id IN (?, ?)", [zeroSku, availSku]);
+  const { data: soldOutRes } = await request(`/catalog/products?keyword=${encodeURIComponent("起价样本 " + key)}`, { cookie: buyer.cookie });
+  assert.equal(soldOutRes.items[0].totalStock, 0);
+  assert.equal(soldOutRes.items[0].inStockSkuCount, 0);
+  assert.equal(soldOutRes.items[0].quickBuySku, null);
+
+  // 书桌专题筛选返回真实专题商品
+  const { data: deskRes } = await request("/catalog/products?topic=desk");
+  assert.ok(deskRes.items.length > 0);
+  assert.ok(deskRes.items.every((item) => ["LM-SPU-01", "LM-SPU-02", "LM-SPU-03", "LM-SPU-06"].includes(item.spuCode)));
 });
 
 test("顾客时间线可查，禁用后立刻清除会话，关联优惠券保留历史", async () => {

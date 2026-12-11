@@ -9,6 +9,11 @@ test("整数金额按优惠券、会员折扣的顺序计算", () => {
   assert.deepEqual(calculateTotals(34999, "SILVER", coupon), {
     subtotalCents: 34999, couponDiscountCents: 1200, memberDiscountCents: 675, shippingFeeCents: 0, payableAmountCents: 33124,
   });
+  // 同费率、同门槛、不同最高减免上限在高额订单下实际优惠不同
+  const lowCap = { discountType: "PERCENT", discountValue: 5, minOrderCents: 29900, maxDiscountCents: 1500 };
+  const highCap = { discountType: "PERCENT", discountValue: 5, minOrderCents: 29900, maxDiscountCents: 5000 };
+  assert.equal(calculateTotals(80000, "BRONZE", lowCap).couponDiscountCents, 1500);
+  assert.equal(calculateTotals(80000, "BRONZE", highCap).couponDiscountCents, 4000);
   assert.equal(calculateTotals(100, "GOLD", coupon).couponDiscountCents, 0);
   assert.equal(calculateTotals(100, "GOLD", { discountType: "FIXED", discountValue: 300, minOrderCents: 0, maxDiscountCents: null }).payableAmountCents, 0);
   assert.equal(calculateTotals(Number.MAX_SAFE_INTEGER, "GOLD").memberDiscountCents, Number(BigInt(Number.MAX_SAFE_INTEGER) / 20n));

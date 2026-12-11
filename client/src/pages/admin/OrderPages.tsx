@@ -54,24 +54,41 @@ type OrderDetail = Order & {
   emails: { type: string; subject: string; status: string; createdAt: string }[];
 };
 
-function OrderDrawerBody({ order, refresh }: { order: OrderDetail; refresh: () => void }) {
+function OrderDrawerBody({
+  order,
+  expectedOrderNo,
+  refreshing,
+  refresh,
+}: {
+  order: OrderDetail;
+  expectedOrderNo: string;
+  refreshing: boolean;
+  refresh: () => void;
+}) {
   const action = useAction();
+  const identityMismatch = order.orderNo !== expectedOrderNo;
 
   function ship(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (identityMismatch) return;
+    const targetOrderNo = expectedOrderNo;
     const values = Object.fromEntries(new FormData(event.currentTarget));
     void action.run(async () => {
-      await api(`/admin/orders/${order.orderNo}/ship`, { method: "POST", json: values });
+      if (order.orderNo !== targetOrderNo) throw new Error("当前订单已切换，请重新确认。");
+      await api(`/admin/orders/${targetOrderNo}/ship`, { method: "POST", json: values });
       refresh();
     }, "发货信息已保存并生成发货通知。");
   }
 
   function cancel(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (identityMismatch) return;
+    const targetOrderNo = expectedOrderNo;
     const reason = String(new FormData(event.currentTarget).get("reason")).trim();
-    if (!window.confirm("取消此订单并回滚商品库存和优惠券名额？")) return;
+    if (!window.confirm(`取消订单 ${targetOrderNo} 并回滚商品库存和优惠券名额？`)) return;
     void action.run(async () => {
-      await api(`/admin/orders/${order.orderNo}/cancel`, { method: "POST", json: { reason } });
+      if (order.orderNo !== targetOrderNo) throw new Error("当前订单已切换，请重新确认。");
+      await api(`/admin/orders/${targetOrderNo}/cancel`, { method: "POST", json: { reason } });
       refresh();
     }, "订单已取消。");
   }
@@ -144,7 +161,7 @@ function OrderDrawerBody({ order, refresh }: { order: OrderDetail; refresh: () =
               <input name="trackingNo" required maxLength={100} />
             </label>
           </div>
-          <button className="adm-btn primary" disabled={action.busy}>
+          <button className="adm-btn primary" disabled={action.busy || refreshing || identityMismatch}>
             确认发货
           </button>
         </form>
@@ -157,7 +174,7 @@ function OrderDrawerBody({ order, refresh }: { order: OrderDetail; refresh: () =
             取消原因
             <input name="reason" defaultValue="后台取消" required maxLength={255} />
           </label>
-          <button className="adm-btn danger" disabled={action.busy}>
+          <button className="adm-btn danger" disabled={action.busy || refreshing || identityMismatch}>
             取消订单
           </button>
         </form>
@@ -217,7 +234,9 @@ export function OrdersPage() {
   const [sweepResult, setSweepResult] = useState("");
   const [params, setParams] = useSearchParams();
   const orderNo = params.get("order");
-  const list = useResource<Page<Order>>("/admin/orders" + query({ ...filters, page }));
+  const list = useResource<Page<Order>>("/admin/orders" + query({ ...filters, page }), {
+    keepPreviousData: true,
+  });
   const detail = useResource<OrderDetail>(
     orderNo ? "/admin/orders/" + encodeURIComponent(orderNo) : null,
   );
@@ -319,7 +338,15 @@ export function OrdersPage() {
       {orderNo && (
         <Drawer key={orderNo} title={`订单 ${orderNo}`} close={() => setParams({})}>
           <Progress {...detail} retry={detail.reload}>
-            {detail.data && <OrderDrawerBody order={detail.data} refresh={refresh} />}
+            {detail.data && detail.data.orderNo === orderNo && (
+              <OrderDrawerBody
+                key={detail.data.orderNo}
+                order={detail.data}
+                expectedOrderNo={orderNo}
+                refreshing={detail.refreshing}
+                refresh={refresh}
+              />
+            )}
           </Progress>
         </Drawer>
       )}
@@ -343,7 +370,9 @@ type Review = {
 export function ReviewsPage() {
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Review | null>(null);
-  const list = useResource<Page<Review>>("/admin/reviews" + query({ page }));
+  const list = useResource<Page<Review>>("/admin/reviews" + query({ page }), {
+    keepPreviousData: true,
+  });
   const action = useAction();
 
   function update(review: Review, changes: { isVisible?: boolean; reply?: string | null }) {
@@ -485,7 +514,9 @@ export function EmailsPage() {
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<number | null>(null);
-  const list = useResource<Page<Mail>>("/admin/emails" + query({ status, page }));
+  const list = useResource<Page<Mail>>("/admin/emails" + query({ status, page }), {
+    keepPreviousData: true,
+  });
   const detail = useResource<Mail & { html: string }>(
     selected === null ? null : "/admin/emails/" + selected,
   );
@@ -565,9 +596,9 @@ export function EmailsPage() {
       </div>
 
       {selected !== null && (
-        <Drawer title="邮件预览" close={() => setSelected(null)}>
+        <Drawer key={selected} title="邮件预览" close={() => setSelected(null)}>
           <Progress {...detail} retry={detail.reload}>
-            {detail.data && (
+            {detail.data && detail.data.id === selected && (
               <div className="adm-drawer-stack">
                 <dl className="adm-kv-grid">
                   <div>
@@ -600,8 +631,8 @@ export function EmailsPage() {
                   <button
                     type="button"
                     className="adm-btn primary"
-                    disabled={action.busy}
-                    onClick={() => retry(selected)}
+                    disabled={action.busy || detail.refreshing}
+                    onClick={() => detail.data && retry(detail.data.id)}
                   >
                     重发邮件
                   </button>

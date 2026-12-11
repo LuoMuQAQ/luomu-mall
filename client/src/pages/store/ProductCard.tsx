@@ -79,13 +79,12 @@ export function ProductCard({ product, eager = false }: { product: ProductSummar
           </strong>
           <span className="lm-card-stats">
             {reviewCount > 0 && (
-              <>
+              <span className="lm-card-rating-group">
                 <Rating value={avgRating} />
                 <span>（{number(reviewCount)} 条评价）</span>
-                <span aria-hidden="true">·</span>
-              </>
+              </span>
             )}
-            <span>已售 {number(salesCount)}</span>
+            <span className="lm-card-sales">已售 {number(salesCount)}</span>
           </span>
         </div>
       </div>

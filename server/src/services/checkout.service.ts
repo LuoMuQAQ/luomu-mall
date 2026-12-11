@@ -11,17 +11,31 @@ import type { Actor } from "./order-events.ts";
 
 const expireMinutes = readInteger("ORDER_EXPIRE_MINUTES", 30, 1, 24 * 60);
 
-export interface CheckoutInput {
-  cartItemIds: number[];
-  addressId: number;
-  couponCode?: string;
-  buyerRemark?: string;
-}
+export type CheckoutInput =
+  | {
+      cartItemIds: number[];
+      addressId: number;
+      couponCode?: string;
+      buyerRemark?: string;
+    }
+  | {
+      skuId: number;
+      quantity: number;
+      addressId: number;
+      couponCode?: string;
+      buyerRemark?: string;
+    };
+
 interface CartSelection {
   id: number;
   skuId: number;
   quantity: number;
   selected: number;
+}
+interface ResolvedSelection {
+  cartItemId: number | null;
+  skuId: number;
+  quantity: number;
 }
 interface Sku {
   id: number;
@@ -48,14 +62,23 @@ async function checkoutDetails(db: PoolConnection, userId: number, input: Checko
     FROM lm_addresses WHERE id = ? AND user_id = ?`, [input.addressId, userId]);
   if (!address) throw new AppError(404, "ADDRESS_NOT_FOUND", "收货地址不存在。");
 
-  const placeholders = input.cartItemIds.map(() => "?").join(", ");
-  const selections = await rows<CartSelection>(db, `SELECT id, sku_id AS skuId, quantity, selected FROM lm_cart_items
-    WHERE user_id = ? AND id IN (${placeholders}) ORDER BY sku_id`, [userId, ...input.cartItemIds]);
-  if (selections.length !== input.cartItemIds.length || selections.some((item) => !item.selected)) {
-    throw new AppError(409, "CART_CHANGED", "购物车商品已变更，请重新选择结算商品。");
+  let selections: ResolvedSelection[];
+  let cartPlaceholders = "";
+  let cartIds: number[] = [];
+  if ("cartItemIds" in input) {
+    cartIds = input.cartItemIds;
+    cartPlaceholders = cartIds.map(() => "?").join(", ");
+    const rowsFound = await rows<CartSelection>(db, `SELECT id, sku_id AS skuId, quantity, selected FROM lm_cart_items
+      WHERE user_id = ? AND id IN (${cartPlaceholders}) ORDER BY sku_id`, [userId, ...cartIds]);
+    if (rowsFound.length !== cartIds.length || rowsFound.some((item) => !item.selected)) {
+      throw new AppError(409, "CART_CHANGED", "购物车商品已变更，请重新选择结算商品。");
+    }
+    selections = rowsFound.map((row) => ({ cartItemId: row.id, skuId: row.skuId, quantity: row.quantity }));
+  } else {
+    selections = [{ cartItemId: null, skuId: input.skuId, quantity: input.quantity }];
   }
 
-  const items: (Sku & Product & { cartItemId: number; quantity: number; subtotalCents: number })[] = [];
+  const items: (Sku & Product & { cartItemId: number | null; quantity: number; subtotalCents: number })[] = [];
   for (const selection of selections) {
     const [sku] = await rows<Sku>(db, `SELECT id, product_id AS productId, sku_code AS skuCode,
       spec_summary AS specSummary, price_cents AS priceCents, cost_cents AS costCents, stock, is_active AS isActive
@@ -67,7 +90,7 @@ async function checkoutDetails(db: PoolConnection, userId: number, input: Checko
     if (!sku || !product || sku.stock < selection.quantity) {
       throw new AppError(409, "STOCK_INSUFFICIENT", "部分商品库存不足或已下架。");
     }
-    items.push({ ...sku, ...product, cartItemId: selection.id, quantity: selection.quantity,
+    items.push({ ...sku, ...product, cartItemId: selection.cartItemId, quantity: selection.quantity,
       subtotalCents: sku.priceCents * selection.quantity });
   }
 
@@ -82,7 +105,7 @@ async function checkoutDetails(db: PoolConnection, userId: number, input: Checko
       throw new AppError(409, "COUPON_UNAVAILABLE", "优惠券已失效、用完或未达到使用金额。");
     }
   }
-  return { items, totals: calculateTotals(subtotal, buyer.memberTier, coupon), address, coupon, memberTier: buyer.memberTier, placeholders };
+  return { items, totals: calculateTotals(subtotal, buyer.memberTier, coupon), address, coupon, memberTier: buyer.memberTier, cartIds, cartPlaceholders };
 }
 
 export async function previewOrder(userId: number, input: CheckoutInput) {
@@ -95,7 +118,7 @@ export async function previewOrder(userId: number, input: CheckoutInput) {
 
 export async function createOrder(userId: number, input: CheckoutInput, actor: Actor) {
   return withTransaction(async (db) => {
-    const { items, totals, address, coupon, placeholders } = await checkoutDetails(db, userId, input, true);
+    const { items, totals, address, coupon, cartIds, cartPlaceholders } = await checkoutDetails(db, userId, input, true);
 
     for (const item of items) {
       const result = await write(db, "UPDATE lm_product_skus SET stock = stock - ? WHERE id = ? AND stock >= ?",
@@ -125,7 +148,9 @@ export async function createOrder(userId: number, input: CheckoutInput, actor: A
       [orderId, item.productId, item.id, item.title, item.skuCode, item.specSummary, item.coverUrl,
         item.priceCents, item.costCents, item.quantity, item.subtotalCents]);
     }
-    await write(db, `DELETE FROM lm_cart_items WHERE user_id = ? AND id IN (${placeholders})`, [userId, ...input.cartItemIds]);
+    if (cartIds.length > 0) {
+      await write(db, `DELETE FROM lm_cart_items WHERE user_id = ? AND id IN (${cartPlaceholders})`, [userId, ...cartIds]);
+    }
     await recordOrderEvent(db, { id: orderId, userId, ...totals }, null, "PENDING_PAYMENT", actor, "提交订单");
     const [saved] = await rows<{ expiresAt: Date; createdAt: Date }>(db,
       "SELECT expires_at AS expiresAt, created_at AS createdAt FROM lm_orders WHERE id = ?", [orderId]);

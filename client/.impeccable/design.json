@@ -89,39 +89,39 @@
       "css": ".ds-search { display: flex; align-items: center; gap: 6px; min-height: 42px; max-width: 500px; padding: 0 4px 0 12px; border: 1px solid #e4e4e7; border-radius: 8px; background: #f8f8f5; } .ds-search input { flex: 1; min-width: 0; border: 0; background: transparent; color: #18181b; font-size: 14px; outline: none; } .ds-search input::placeholder { color: #686872; } .ds-search button { min-height: 34px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent; color: #3f3f46; font-size: 13px; font-weight: 600; cursor: pointer; } .ds-search button:hover { background: #f5f5f7; color: #18181b; } .ds-search:focus-within { border-color: #3f3f46; background: #ffffff; }"
     },
     {
-      "name": "Sort Filter Pill",
-      "kind": "chip",
-      "refersTo": "pill-filter",
-      "description": "Inline sorting and category filter pill with crisp solid ink active state.",
-      "html": "<div class=\"ds-pills\"><button class=\"ds-pill active\" type=\"button\">销量优先</button><button class=\"ds-pill\" type=\"button\">评分最高</button></div>",
-      "css": ".ds-pills { display: flex; gap: 8px; } .ds-pill { min-height: 32px; padding: 4px 13px; border: 1px solid #e4e4e7; border-radius: 999px; background: #ffffff; color: #3f3f46; font-size: 13px; font-weight: 500; cursor: pointer; } .ds-pill:hover { background: #f5f5f7; border-color: #3f3f46; } .ds-pill.active { background: #18181b; border-color: #18181b; color: #ffffff; font-weight: 600; } .ds-pill:focus-visible { outline: 2px solid #18181b; outline-offset: 2px; }"
+      "name": "Sort Select Control",
+      "kind": "input",
+      "refersTo": "catalog-filter",
+      "description": "Native select control for instant catalog and homepage shelf sorting while keeping the current grid mounted.",
+      "html": "<label class=\"ds-sort\"><span>排序</span><select><option value=\"sales\">销量优先</option><option value=\"rating\">评分最高</option><option value=\"price_asc\">价格从低到高</option></select></label>",
+      "css": ".ds-sort { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; } .ds-sort span { color: #5c5c66; white-space: nowrap; } .ds-sort select { min-height: 34px; padding: 6px 10px; border: 1px solid #e4e4e7; border-radius: 6px; background: #ffffff; color: #18181b; font-size: 13px; }"
     },
     {
-      "name": "Voucher Ticket",
+      "name": "Voucher Row",
       "kind": "custom",
-      "refersTo": "voucher-ticket",
-      "description": "Dashed-border inline coupon ticket with vermilion discount amount and copy-code control.",
-      "html": "<div class=\"ds-voucher\"><strong>减 ¥20</strong><span>满 199</span><code>WELCOME20</code><button type=\"button\">复制</button></div>",
-      "css": ".ds-voucher { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; background: #ffffff; border: 1px dashed #e6b8b2; border-radius: 6px; font-size: 12px; font-variant-numeric: tabular-nums; } .ds-voucher strong { color: #c23a2b; font-size: 14px; font-weight: 750; } .ds-voucher span { color: #5c5c66; } .ds-voucher code { font-family: ui-monospace, monospace; font-weight: 600; color: #3f3f46; } .ds-voucher button { padding: 3px 8px; border: 1px solid #d4d4d8; border-radius: 4px; background: #ffffff; color: #18181b; font-size: 12px; font-weight: 600; cursor: pointer; } .ds-voucher button:hover { background: #f5f5f7; border-color: #18181b; }"
+      "refersTo": "voucher-row",
+      "description": "Hairline-separated homepage voucher row with vermilion value, threshold/cap, minute-precision expiry, monospace code, and copy action.",
+      "html": "<div class=\"ds-voucher\"><strong>95 折</strong><span>满 ¥299.00 · 最高减 ¥15.00 · 至 2027/01/15 14:00</span><code>CAP15</code><button type=\"button\">复制</button></div>",
+      "css": ".ds-voucher { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid #e4e4e7; font-size: 13px; font-variant-numeric: tabular-nums; } .ds-voucher strong { color: #c23a2b; font-size: 14px; font-weight: 700; } .ds-voucher span { color: #5c5c66; } .ds-voucher code { font-family: ui-monospace, monospace; color: #5c5c66; font-size: 12px; } .ds-voucher button { border: 0; background: transparent; color: #3f3f46; font-weight: 600; cursor: pointer; }"
     },
     {
       "name": "Borderless Product Card",
       "kind": "card",
       "refersTo": "product-tile",
-      "description": "Uncropped 1:1 warm-stone gallery tile paired directly with clean typography and vermilion price on pure white.",
-      "html": "<article class=\"ds-card\"><div class=\"ds-tile\"><div class=\"ds-tile-inner\"><small>数码办公 · LM-SPU-01</small><strong>薄雾无线键盘</strong></div></div><h3>薄雾无线键盘</h3><p>轻薄布局，适合日常办公。</p><div class=\"ds-card-foot\"><strong class=\"ds-price\">¥329.00 起</strong><span>★ 5.0 · 已售 3</span></div></article>",
-      "css": ".ds-card { width: 220px; display: grid; gap: 6px; font-variant-numeric: tabular-nums; } .ds-tile { aspect-ratio: 1; background: #f4f3ef; border-radius: 8px; padding: 16px; display: flex; } .ds-tile-inner { flex: 1; border: 1px solid #b9b7af; display: grid; place-content: center; text-align: center; gap: 4px; color: #292925; } .ds-tile-inner small { font-size: 10px; color: #5c5c66; } .ds-tile-inner strong { font-size: 15px; } .ds-card h3 { margin: 4px 0 0; font-size: 15px; font-weight: 650; color: #18181b; } .ds-card p { margin: 0; font-size: 12.5px; color: #5c5c66; } .ds-card-foot { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; color: #5c5c66; } .ds-price { color: #c23a2b; font-size: 16px; font-weight: 750; }"
+      "description": "Uncropped 1:1 warm-stone gallery tile paired with two-line title, one-line subtitle, baseline-aligned vermilion buyable starting price, and wrapping rating/sales metadata.",
+      "html": "<article class=\"ds-card\"><div class=\"ds-tile\"><div class=\"ds-tile-inner\"><small>数码办公 · LM-SPU-01</small><strong>薄雾无线键盘</strong></div></div><h3>薄雾无线键盘</h3><p>轻薄布局，适合日常办公。</p><div class=\"ds-card-foot\"><strong class=\"ds-price\">¥329.00 起</strong><span class=\"ds-stats\">★ 5.0（1 条评价） · 已售 3</span></div></article>",
+      "css": ".ds-card { width: 220px; display: grid; gap: 6px; font-variant-numeric: tabular-nums; } .ds-tile { aspect-ratio: 1; background: #f4f3ef; border-radius: 8px; padding: 16px; display: flex; } .ds-tile-inner { flex: 1; border: 1px solid #b9b7af; display: grid; place-content: center; text-align: center; gap: 4px; color: #292925; } .ds-tile-inner small { font-size: 10px; color: #5c5c66; } .ds-tile-inner strong { font-size: 15px; } .ds-card h3 { margin: 4px 0 0; font-size: 15px; font-weight: 600; line-height: 1.38; min-height: 2.76em; color: #18181b; } .ds-card p { margin: 0; font-size: 13px; color: #5c5c66; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ds-card-foot { display: grid; gap: 2px; } .ds-price { color: #c23a2b; font-size: 16px; font-weight: 750; } .ds-stats { display: flex; flex-wrap: wrap; gap: 2px 6px; font-size: 12px; color: #5c5c66; }"
     }
   ],
   "narrative": {
     "northStar": "The Architectural Daily Shelf",
-    "overview": "「落木 · LUOMU」 pairs the calm, zero-friction merchandising clarity of leading Chinese lifestyle department stores (网易严选, 小米有品) with a restrained white SaaS operations console for `/admin`. Rather than competing for attention with oversized marketing banners or dark decorative chrome, the storefront places a compact warm search, a curated desk-topic hero with real in-stock products, live-count category wayfinding, real vouchers, and an uncropped 1:1 product gallery directly in the visitor's opening viewport; checkout keeps the payable amount pinned in a mobile bottom bar driven by the same server quote.\n\nBoth surfaces speak one unified architectural grammar: pure white grounds, warm-stone square gallery frames calibrated to hold the store's 1:1 product assets without cropping, crisp 1px zinc hairlines, ink-black primary actions, and disciplined vermilion pricing set in self-hosted tabular numerals. The admin workspace strips away legacy dark-green sidebars in favor of a pure-white navigation rail, alabaster working ground, hairline-divided KPI strips, and grayscale data visualizations.",
+    "overview": "「落木 · LUOMU」 pairs the calm, zero-friction merchandising clarity of leading Chinese lifestyle department stores (网易严选, 小米有品) with a restrained white SaaS operations console for `/admin`. Rather than competing for attention with oversized marketing banners or dark decorative chrome, the storefront places a compact warm search, a curated desk-topic hero whose 「选购书桌好物」 CTA opens `/products?topic=desk` alongside direct product rows, live-count category wayfinding, real vouchers with caps and minute-precision expiry, and an uncropped 1:1 product gallery directly in the visitor's opening viewport; checkout isolates `skuId + quantity` buy-now flows from the cart, keeps newly added addresses selected during refreshes, and pins the payable amount in an accessible mobile bottom bar driven by the same server quote.\n\nBoth surfaces speak one unified architectural grammar: pure white grounds, warm-stone square gallery frames calibrated to hold the store's 1:1 product assets without cropping, crisp 1px zinc hairlines, ink-black primary actions, and disciplined vermilion pricing set in self-hosted tabular numerals. The admin workspace strips away legacy dark-green sidebars in favor of a pure-white navigation rail, alabaster working ground, primary/secondary hairline KPI strips, low-stock operational filters, strictly ID-matched detail drawers, and grayscale data visualizations.",
     "keyCharacteristics": [
-      "Pure-white borderless retail gallery on `#ffffff` with uncropped 1:1 warm-stone `#f4f3ef` product tiles",
-      "Curated desk-topic hero (real in-stock products with prices) above live-count category links, a sortable in-sale shelf that stays mounted during refetches, and a hot-product + voucher band",
+      "Pure-white borderless retail gallery on `#ffffff` with uncropped 1:1 warm-stone `#f4f3ef` product tiles and wrapping card stats that keep the price baseline steady down to 320px",
+      "Curated desk-topic hero (`选购书桌好物` → `/products?topic=desk`, distinguishing loading/error/empty/partial states) above live-count category links, a native-select sortable shelf preserving scroll and flagging stale fallback results, and a hot-product + voucher band reading `quickBuySku` without detail browse log inflation",
       "High-contrast ink-black primary controls (`#18181b`) with vermilion (`#c23a2b`) reserved strictly for prices, voucher values, favorite hearts, and cart counts",
       "Tabular `Manrope` self-hosted numerals paired with native Chinese sans-serif stacks across both storefront and `/admin`",
-      "Flat hairline-layered white SaaS admin workspace sharing the exact token foundation"
+      "Flat hairline-layered white SaaS admin workspace with explicit primary/secondary KPI scale, `/admin/products?lowStock=1` triage, and strict per-ID drawer isolation"
     ],
     "rules": [
       {

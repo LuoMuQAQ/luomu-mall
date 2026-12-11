@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Check, ChevronRight, Copy, ShoppingBag, Ticket } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router";
-import { api, useAction, useResource } from "../../lib/api";
+import { api, query, useAction, useResource } from "../../lib/api";
 import { date, money, number } from "../../lib/format";
 import { FavoriteButton, useCopyCoupon } from "./ProductCard";
 import { useStore } from "./StoreContext";
@@ -47,6 +47,7 @@ function ReviewsSection({ product }: { product: ProductDetail }) {
   const [page, setPage] = useState(1);
   const reviews = useResource<ProductReviews>(
     `/catalog/products/${product.id}/reviews?page=${page}&pageSize=10`,
+    { keepPreviousData: true },
   );
 
   return (
@@ -145,18 +146,27 @@ function ProductView({ product }: { product: ProductDetail }) {
 
   function buy(immediate: boolean) {
     if (!sku || !sku.stock) return;
+    const targetQuantity = Math.max(1, Math.min(quantity, sku.stock, 999));
+    if (immediate) {
+      const checkoutUrl = "/checkout" + query({ skuId: sku.id, quantity: targetQuantity });
+      if (!user) {
+        navigate("/login" + query({ redirect: checkoutUrl }));
+        return;
+      }
+      navigate(checkoutUrl);
+      return;
+    }
     if (!user) {
       navigate(loginHref);
       return;
     }
     void action.run(async () => {
-      const item = await api<{ id: number }>("/cart/items", {
+      await api<{ id: number }>("/cart/items", {
         method: "POST",
-        json: { skuId: sku.id, quantity, ...(immediate && { selected: true }) },
+        json: { skuId: sku.id, quantity: targetQuantity },
       });
       await refreshCart();
-      if (immediate) navigate(`/checkout?items=${item.id}`);
-    }, immediate ? "" : "已加入购物袋。");
+    }, "已加入购物袋。");
   }
 
   return (
@@ -234,8 +244,12 @@ function ProductView({ product }: { product: ProductDetail }) {
                 {coupons.map((coupon) => (
                   <li key={coupon.code}>
                     <span>
-                      <strong className="lm-price">{couponValue(coupon)}</strong> · 满{" "}
-                      {money(coupon.minOrderCents)} 可用
+                      <strong className="lm-price">{couponValue(coupon)}</strong>
+                      {coupon.maxDiscountCents !== null && `（最高减 ${money(coupon.maxDiscountCents)}）`}
+                      {" · "}
+                      {coupon.title} ·{" "}
+                      {coupon.minOrderCents ? `满 ${money(coupon.minOrderCents)} 可用` : "无门槛"} · 至{" "}
+                      {date(coupon.endsAt)}
                     </span>
                     <button
                       type="button"
@@ -371,7 +385,9 @@ function ProductView({ product }: { product: ProductDetail }) {
 export function ProductDetailPage() {
   const { id } = useParams();
   const valid = id && /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id));
+  const productId = valid ? Number(id) : undefined;
   const product = useResource<ProductDetail>(valid ? `/catalog/products/${id}` : null);
+  const matched = Boolean(product.data && product.data.id === productId);
   return (
     <div className="lm-container lm-page lm-detail-page">
       {!valid ? (
@@ -383,11 +399,11 @@ export function ProductDetailPage() {
       ) : (
         <>
           <ResourceState
-            loading={product.loading || Boolean(product.data && product.data.id !== Number(id))}
+            loading={product.loading}
             error={product.error}
             retry={product.reload}
           />
-          {product.data && product.data.id === Number(id) && (
+          {matched && product.data && (
             <ProductView key={product.data.id} product={product.data} />
           )}
         </>

@@ -12,12 +12,24 @@ export const orderFilter = pageQuery.extend({
   status: z.enum(orderStatuses).optional(),
   keyword: z.string().trim().min(1).max(160).optional(),
 });
-const checkoutBody = z.object({
-  cartItemIds: z.array(positiveId).min(1).max(100).refine((ids) => new Set(ids).size === ids.length),
+const commonCheckout = {
   addressId: positiveId,
   couponCode: z.string().trim().min(1).max(40).optional(),
   buyerRemark: z.string().trim().max(500).optional(),
+};
+const cartCheckoutBody = z.object({
+  ...commonCheckout,
+  cartItemIds: z.array(positiveId).min(1).max(100).refine((ids) => new Set(ids).size === ids.length),
+  skuId: z.never().optional(),
+  quantity: z.never().optional(),
 });
+const directCheckoutBody = z.object({
+  ...commonCheckout,
+  skuId: positiveId,
+  quantity: z.int().min(1).max(999),
+  cartItemIds: z.never().optional(),
+});
+const checkoutBody = z.union([cartCheckoutBody, directCheckoutBody]);
 const mailType = z.enum(["PAYMENT_RECEIPT", "SHIPMENT_CONFIRM", "DELIVERY_CONFIRM"]);
 
 export function requestActor(request: Request) {

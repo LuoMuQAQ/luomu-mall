@@ -9,7 +9,8 @@ favoritesRouter.use(requireAuth);
 favoritesRouter.get("/", async (request, response) => {
   response.json(await rows(pool, `SELECT p.id AS productId, p.title, p.cover_url AS coverUrl, f.created_at AS createdAt,
     (p.status = 'ON_SALE' AND p.deleted_at IS NULL AND c.is_active AND (parent.id IS NULL OR parent.is_active)) AS available,
-    (SELECT MIN(s.price_cents) FROM lm_product_skus s WHERE s.product_id = p.id AND s.is_active) AS minPriceCents
+    (SELECT COALESCE(MIN(CASE WHEN s.stock > 0 THEN s.price_cents END), MIN(s.price_cents))
+     FROM lm_product_skus s WHERE s.product_id = p.id AND s.is_active) AS minPriceCents
     FROM lm_favorites f JOIN lm_products p ON p.id = f.product_id JOIN lm_categories c ON c.id = p.category_id
     LEFT JOIN lm_categories parent ON parent.id = c.parent_id
     WHERE f.user_id = ? ORDER BY f.created_at DESC, f.id DESC`, [requireUser(request).id]));

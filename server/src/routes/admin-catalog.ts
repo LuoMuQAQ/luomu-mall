@@ -10,7 +10,12 @@ import { contains } from "../services/commerce.ts";
 
 const statuses = z.enum(["DRAFT", "ON_SALE", "OFF_SHELF"]);
 const keyword = z.string().trim().max(160).optional();
-const productQuery = pageQuery.extend({ keyword, status: statuses.optional(), categoryId: idParam.optional() });
+const productQuery = pageQuery.extend({
+  keyword,
+  status: statuses.optional(),
+  categoryId: idParam.optional(),
+  lowStock: z.enum(["1", "true"]).optional(),
+});
 const tokenCode = z.string().trim().min(1).max(40).regex(/^[A-Z0-9_-]+$/i).transform((value) => value.toUpperCase());
 const currency = z.int().min(0).max(4_294_967_295);
 const stockCount = z.int().min(0).max(2_147_483_647);
@@ -195,12 +200,18 @@ adminCatalogRouter.get("/products", async (request, response) => {
   if (q.keyword) { filters.push("(p.title LIKE ? ESCAPE '!' OR p.spu_code LIKE ? ESCAPE '!')"); args.push(contains(q.keyword), contains(q.keyword)); }
   if (q.status) { filters.push("p.status = ?"); args.push(q.status); }
   if (q.categoryId) { filters.push("(c.id = ? OR c.parent_id = ?)"); args.push(q.categoryId, q.categoryId); }
-  const from = `FROM lm_products p JOIN lm_categories c ON c.id = p.category_id WHERE ${filters.join(" AND ")}`;
+  if (q.lowStock) {
+    filters.push("p.status = 'ON_SALE'", "c.is_active", "(parent.id IS NULL OR parent.is_active)",
+      "EXISTS (SELECT 1 FROM lm_product_skus s WHERE s.product_id = p.id AND s.is_active AND s.stock <= s.low_stock_threshold)");
+  }
+  const from = `FROM lm_products p JOIN lm_categories c ON c.id = p.category_id
+    LEFT JOIN lm_categories parent ON parent.id = c.parent_id WHERE ${filters.join(" AND ")}`;
   const [count] = await rows<{ total: number }>(pool, `SELECT COUNT(*) AS total ${from}`, args);
   const items = await rows(pool, `SELECT ${productFields},
     (SELECT COUNT(*) FROM lm_product_skus WHERE product_id = p.id) AS skuCount,
     (SELECT MIN(price_cents) FROM lm_product_skus WHERE product_id = p.id AND is_active) AS minPriceCents,
-    (SELECT SUM(stock) FROM lm_product_skus WHERE product_id = p.id AND is_active) AS stock
+    (SELECT SUM(stock) FROM lm_product_skus WHERE product_id = p.id AND is_active) AS stock,
+    (SELECT COUNT(*) FROM lm_product_skus WHERE product_id = p.id AND is_active AND stock <= low_stock_threshold) AS lowStockSkuCount
     ${from} ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?`, [...args, q.pageSize, (q.page - 1) * q.pageSize]);
   response.json(pageResult(items, count.total, q.page, q.pageSize));
 });

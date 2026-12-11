@@ -951,6 +951,48 @@
   font-size: 12.5px;
 }
 
+.lm-hero-status {
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+.lm-refresh-banner {
+  margin-bottom: 12px;
+  color: var(--lm-muted);
+  font-size: 13px;
+}
+
+.lm-stale-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border: 1px solid var(--lm-warning-line);
+  border-radius: var(--lm-radius-sm);
+  background: var(--lm-warning-soft);
+  color: var(--lm-ink);
+  font-size: 13px;
+}
+
+.lm-stale-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.lm-stale-copy strong {
+  color: var(--lm-warning);
+}
+
+.lm-grid-stale {
+  opacity: 0.78;
+  transition: opacity 150ms var(--lm-ease);
+}
+
 .lm-section-note {
   color: var(--lm-muted);
   font-size: 13px;
@@ -1217,6 +1259,7 @@
 
 .lm-card-body {
   display: grid;
+  align-content: start;
   gap: 4px;
   min-width: 0;
 }
@@ -1251,11 +1294,13 @@
   display: grid;
   gap: 2px;
   margin-top: 3px;
+  min-width: 0;
 }
 
 .lm-card-foot .lm-price {
   font-size: 16px;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .lm-card-stock {
@@ -1273,12 +1318,38 @@
 }
 
 .lm-card-stats {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 2px 6px;
+  min-width: 0;
+  max-width: 100%;
   color: var(--lm-muted);
   font-size: 12px;
-  white-space: nowrap;
+  line-height: 1.4;
+}
+
+.lm-card-rating-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 2px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.lm-card-sales {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 681px) {
+  .lm-card-rating-group + .lm-card-sales::before {
+    content: "·";
+    margin-right: 6px;
+  }
 }
 
 /* Catalog Page & Breadcrumbs */
@@ -2158,6 +2229,12 @@
   color: var(--lm-promo);
   font-family: var(--lm-latin);
   font-size: 20px;
+}
+
+.lm-coupon-cap {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--lm-ink-secondary);
 }
 
 .lm-checkout-coupon:disabled strong {
@@ -3182,7 +3259,7 @@ a.lm-fav-link:hover h3 {
   }
 
   .lm-checkout-page {
-    padding-bottom: calc(124px + env(safe-area-inset-bottom));
+    padding-bottom: calc(180px + env(safe-area-inset-bottom));
   }
 
   .lm-checkout-sticky {
@@ -3191,11 +3268,23 @@ a.lm-fav-link:hover h3 {
     right: 0;
     bottom: 0;
     z-index: 18;
-    display: block;
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 8px;
     padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
     background: var(--lm-surface);
     border-top: 1px solid var(--lm-line-strong);
     box-shadow: 0 -8px 24px rgb(24 24 27 / 8%);
+  }
+
+  .lm-sticky-reason {
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--lm-line);
+  }
+
+  .lm-sticky-reason-text {
+    color: var(--lm-muted);
+    font-size: 12.5px;
   }
 
   .lm-sticky-panel {
@@ -3204,7 +3293,6 @@ a.lm-fav-link:hover h3 {
     max-height: 46dvh;
     overflow: auto;
     padding: 2px 2px 10px;
-    margin-bottom: 8px;
     border-bottom: 1px solid var(--lm-line);
   }
 
@@ -3410,8 +3498,31 @@ a.lm-fav-link:hover h3 {
     border-top: 1px solid var(--lm-line);
   }
 
+  .lm-offer-cta {
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
+  }
+
   .lm-voucher {
-    gap: 6px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 4px 8px;
+    padding-block: 8px;
+  }
+
+  .lm-voucher-cond {
+    grid-column: 1 / -1;
+    order: 2;
+    font-size: 12px;
+  }
+
+  .lm-voucher-code {
+    order: 0;
+  }
+
+  .lm-voucher-btn {
+    order: 1;
+    min-height: 32px;
   }
 
   .lm-filter-tabs {
