@@ -3,6 +3,8 @@ import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { api, ApiError, message, query, useResource } from "../../lib/api";
 import type { Resource } from "../../lib/api";
+import { resolveCartRefresh } from "../../lib/sessionScope";
+import type { CartRefreshScope } from "../../lib/sessionScope";
 import type { CartItem, Category, Coupon, Favorite, Page, ProductSummary, User } from "./types";
 
 interface StoreState {
@@ -95,13 +97,32 @@ function useStoreState(): StoreState {
     if (currentId.current === undefined) return;
     const generation = session.current;
     const request = ++cartRequest.current;
+    // 购物袋刷新自行处理认证错误：迟到的旧会话 401 不得派发全局退出，
+    // 也只有仍属当前会话、仍是当前请求且未被取消的响应才能改动界面。
+    const scope = (): CartRefreshScope => ({
+      generation,
+      currentGeneration: session.current,
+      request,
+      currentRequest: cartRequest.current,
+      aborted: Boolean(signal?.aborted),
+    });
     try {
-      const { items } = await api<{ items: CartItem[] }>("/cart", { signal });
-      if (!signal?.aborted && generation === session.current && request === cartRequest.current) {
+      const { items } = await api<{ items: CartItem[] }>("/cart", {
+        signal,
+        manualAuth: true,
+      });
+      if (resolveCartRefresh(scope(), { ok: true }) === "apply") {
         setCartCount(items.reduce((count, item) => count + item.quantity, 0));
       }
-    } catch {
-      /* Cart page surfaces cart errors directly. */
+    } catch (error) {
+      const outcome = resolveCartRefresh(scope(), {
+        ok: false,
+        status: error instanceof ApiError ? error.status : undefined,
+        code: error instanceof ApiError ? error.code : undefined,
+      });
+      // 当前会话真实失效时沿用项目现有的登录失效流程；迟到或非认证错误只是忽略。
+      if (outcome === "signout") window.dispatchEvent(new Event("luomu:store-signout"));
+      /* 其他购物袋错误由购物袋页面直接展示。 */
     }
   }, []);
 

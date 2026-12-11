@@ -1497,6 +1497,7 @@ function CheckoutSession({
         setPending(undefined);
         navigate(`/orders/${result.orderNo}`, { replace: true });
         // 购物袋数量刷新独立于跳转；即使刷新失败或很慢，订单详情仍会立即打开。
+        // 该刷新自行处理认证错误：旧会话迟到的 401 不会注销当前账户。
         void refreshCart();
         return;
       }
@@ -1588,6 +1589,8 @@ function CheckoutSession({
     clearCheckoutBegin(submissionKey);
     clearCheckoutResume(submissionKey, userId);
     navigate(`/orders/${orderNo}`, { replace: true });
+    // 购物袋刷新只更新角标：不等待、不重试；失败、超时或挂起都不阻塞已确认订单打开，
+    // 认证错误由刷新自身按当前会话判断，迟到响应不会注销当前账户。
     void refreshCart();
   }
 

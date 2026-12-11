@@ -4,6 +4,10 @@ import { escapeHtml } from "../src/utils/html.ts";
 import { csvText } from "../src/utils/csv.ts";
 import { canonicalJson } from "../src/utils/canonical.ts";
 import { calculateTotals, memberTierFor } from "../src/utils/money.ts";
+import {
+  isCartRefreshCurrent,
+  resolveCartRefresh,
+} from "../../client/src/lib/sessionScope.ts";
 
 test("整数金额按优惠券、会员折扣的顺序计算", () => {
   const coupon = { discountType: "PERCENT", discountValue: 5, minOrderCents: 29900, maxDiscountCents: 1200 };
@@ -42,4 +46,53 @@ test("CSV 有 UTF-8 BOM，并把文本按字面值导出", () => {
   assert.equal(csv.charCodeAt(0), 0xfeff);
   assert.match(csv, /"' =报表,""归档""","-10"/);
   assert.match(csv, /"'\t备注",""/);
+});
+
+const currentCartScope = {
+  generation: 3,
+  currentGeneration: 3,
+  request: 7,
+  currentRequest: 7,
+  aborted: false,
+};
+
+test("购物袋刷新只在会话、请求序号与取消状态都仍匹配时才生效", () => {
+  assert.equal(isCartRefreshCurrent(currentCartScope), true);
+  assert.equal(isCartRefreshCurrent({ ...currentCartScope, aborted: true }), false);
+  assert.equal(isCartRefreshCurrent({ ...currentCartScope, generation: 2 }), false);
+  assert.equal(isCartRefreshCurrent({ ...currentCartScope, request: 6 }), false);
+  assert.equal(
+    resolveCartRefresh(currentCartScope, { ok: true }),
+    "apply",
+  );
+});
+
+test("旧会话或已被取代的购物袋响应不改角标也不退出", () => {
+  const items = { ok: true };
+  const unauthorized = { ok: false, status: 401, code: "AUTH_REQUIRED" };
+  for (const scope of [
+    { ...currentCartScope, generation: 2 },
+    { ...currentCartScope, request: 6 },
+    { ...currentCartScope, aborted: true },
+  ]) {
+    assert.equal(resolveCartRefresh(scope, items), "ignore");
+    assert.equal(resolveCartRefresh(scope, unauthorized), "ignore");
+  }
+});
+
+test("当前会话真实 401 走登录失效，其余错误不退出", () => {
+  assert.equal(
+    resolveCartRefresh(currentCartScope, { ok: false, status: 401, code: "AUTH_REQUIRED" }),
+    "signout",
+  );
+  for (const settled of [
+    { ok: false, status: 401, code: "SESSION_EXPIRED" },
+    { ok: false, status: 401 },
+    { ok: false, status: 403, code: "FORBIDDEN" },
+    { ok: false, status: 500 },
+    { ok: false, status: 503, code: "INTERNAL_ERROR" },
+    { ok: false },
+  ]) {
+    assert.equal(resolveCartRefresh(currentCartScope, settled), "ignore");
+  }
 });

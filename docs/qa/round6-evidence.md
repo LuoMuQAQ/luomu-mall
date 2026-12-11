@@ -217,6 +217,10 @@ pnpm test:integration   24/24 通过
 浏览器报告中的 `consoleErrors` 包含 `401`、`409`、`503` 与一次网络中断，均为本轮
 故障注入的预期结果，不是页面未处理异常。
 
+> 第七轮在同一脚本上增加了迟到购物袋 `GET /api/cart`、真实 20 秒超时与无 `attemptId`
+> 旧记录场景，并将报告写入同一 `browser-report.json`；本文件的 14/14 是第六轮基线结果，
+> 当前完整结果（23 个场景）见 [`round7-evidence.md`](./round7-evidence.md)。
+
 ## 截图
 
 - [旧 `409` 后新记录与备注仍在](./round6/p1-1-old-409-keeps-new-record.png)

@@ -1,15 +1,20 @@
 #!/usr/bin/env node
 /**
- * 第六轮浏览器回归：隔离库 + 同一标签页/同一 SPA 实例内的迟到下单响应竞态。
+ * 第六轮浏览器回归（第七轮扩展）：隔离库 + 同一标签页/同一 SPA 实例内的迟到响应竞态。
  *
- * 运行前准备（见 README / round4 fault-injection.md）：
+ * 第七轮在保留全部既有场景和断言的基础上：
+ *   - `backToCartAndReturn()` 等购物袋页面真正渲染、结算界面卸载后再执行浏览器返回；
+ *   - 新增迟到购物袋 `GET /api/cart` 响应场景（旧会话 401 / 旧 200 / 真实 401 / 网络失败 / 5xx），
+ *     与第六轮的迟到下单 `POST /api/orders` 401 场景明确区分。
+ *
+ * 运行前准备（见 readme / docs/qa/round7-evidence.md）：
  *   DB_NAME=luomu_mall_qa6 pnpm db:init
  *   DB_NAME=luomu_mall_qa6 PORT=3106 MAIL_MODE=mock CHECKOUT_QUOTE_SECRET=... node server/src/index.ts
  *   cd client && PORT=3106 pnpm exec vite --port 5186 --bypass-lock
  *
  * 运行：
  *   node docs/qa/round6/browser-regression.mjs
- *   node docs/qa/round6/browser-regression.mjs --only=P1-1-409,P1-2-B
+ *   node docs/qa/round6/browser-regression.mjs --only=P1-1-409,P1-cart-late-401-b
  *
  * 脚本只写 QA_DB 指定的隔离库；拒绝在开发库 / 生产库上运行。
  */
@@ -141,6 +146,18 @@ async function apiRequest(path, { method = "GET", body, cookie, headers } = {}) 
   };
 }
 
+/** 夹具登录；命中每 IP 10 次/分钟的登录限流时等待窗口结束后重试一次。 */
+async function apiLogin(email) {
+  const attempt = () =>
+    apiRequest("/auth/login", { method: "POST", body: { email, password } });
+  let login = await attempt();
+  if (login.status === 429) {
+    await wait(62_000);
+    login = await attempt();
+  }
+  return login;
+}
+
 async function browserCookie(context) {
   const cookies = await context.cookies(WEB);
   return cookies.map((item) => `${item.name}=${item.value}`).join("; ");
@@ -211,50 +228,70 @@ async function submitCheckout(page) {
 }
 
 /**
- * 页面内记录 POST /api/orders 的最终响应。迟到响应在 SPA 导航后不一定还能被
- * Playwright 的 response 事件关联到页面，但旧实例自己的 fetch promise 会收到它。
+ * 页面内记录 POST /api/orders 与 GET /api/cart 的最终响应。迟到响应在 SPA 导航后
+ * 不一定还能被 Playwright 的 response 事件关联到页面，但旧实例自己的 fetch promise
+ * 会收到它。每次调用都会清空上一场景的记录，避免旧场景的响应被误当成当前证据。
  */
 async function installFetchRecorder(page) {
   await page.evaluate(() => {
-    if (window.__qaFetchWrapped) return;
-    window.__qaFetchWrapped = true;
+    if (!window.__qaFetchWrapped) {
+      window.__qaFetchWrapped = true;
+      const realFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input.url;
+        const path = new URL(url, window.location.href).pathname;
+        const method = String(
+          init?.method ?? (typeof input === "object" ? input.method : "GET"),
+        ).toUpperCase();
+        if (path === "/api/cart" && method === "GET") {
+          try {
+            const response = await realFetch(input, init);
+            const text = await response
+              .clone()
+              .text()
+              .catch(() => "");
+            window.__qaCartResponses.push({ status: response.status, text, at: Date.now() });
+            return response;
+          } catch (error) {
+            window.__qaCartResponses.push({
+              error: error instanceof Error ? error.message : String(error),
+              at: Date.now(),
+            });
+            throw error;
+          }
+        }
+        if (path !== "/api/orders" || method !== "POST") return realFetch(input, init);
+        let submissionKey;
+        try {
+          submissionKey = JSON.parse(init?.body)?.submissionKey;
+        } catch {
+          submissionKey = undefined;
+        }
+        try {
+          const response = await realFetch(input, init);
+          const text = await response
+            .clone()
+            .text()
+            .catch(() => "");
+          window.__qaOrderResponses.push({
+            status: response.status,
+            text,
+            submissionKey,
+            at: Date.now(),
+          });
+          return response;
+        } catch (error) {
+          window.__qaOrderResponses.push({
+            error: error instanceof Error ? error.message : String(error),
+            submissionKey,
+            at: Date.now(),
+          });
+          throw error;
+        }
+      };
+    }
     window.__qaOrderResponses = [];
-    const realFetch = window.fetch.bind(window);
-    window.fetch = async (input, init) => {
-      const url = typeof input === "string" ? input : input.url;
-      const path = new URL(url, window.location.href).pathname;
-      const method = String(
-        init?.method ?? (typeof input === "object" ? input.method : "GET"),
-      ).toUpperCase();
-      if (path !== "/api/orders" || method !== "POST") return realFetch(input, init);
-      let submissionKey;
-      try {
-        submissionKey = JSON.parse(init?.body)?.submissionKey;
-      } catch {
-        submissionKey = undefined;
-      }
-      try {
-        const response = await realFetch(input, init);
-        const text = await response
-          .clone()
-          .text()
-          .catch(() => "");
-        window.__qaOrderResponses.push({
-          status: response.status,
-          text,
-          submissionKey,
-          at: Date.now(),
-        });
-        return response;
-      } catch (error) {
-        window.__qaOrderResponses.push({
-          error: error instanceof Error ? error.message : String(error),
-          submissionKey,
-          at: Date.now(),
-        });
-        throw error;
-      }
-    };
+    window.__qaCartResponses = [];
   });
 }
 
@@ -275,6 +312,69 @@ async function waitFetchOrderRecord(page, key, predicate, label) {
   );
 }
 
+async function fetchCartRecords(page) {
+  return page.evaluate(() => window.__qaCartResponses ?? []);
+}
+
+async function waitFetchCartRecord(page, predicate, label, timeout = 25_000) {
+  return waitFor(
+    async () => (await fetchCartRecords(page)).find(predicate),
+    label,
+    timeout,
+  );
+}
+
+/** 统计页面派发的全局退出事件；旧会话迟到的响应必须保持为 0。 */
+async function installSignoutRecorder(page) {
+  await page.evaluate(() => {
+    window.__qaSignouts = [];
+    if (window.__qaSignoutWrapped) return;
+    window.__qaSignoutWrapped = true;
+    window.addEventListener("luomu:store-signout", () => {
+      window.__qaSignouts.push({ at: Date.now(), type: "luomu:store-signout" });
+    });
+  });
+}
+
+async function signoutEvents(page) {
+  return page.evaluate(() => window.__qaSignouts ?? []);
+}
+
+async function cartBadgeCount(page) {
+  const label = await page.locator(".lm-bag-link").getAttribute("aria-label");
+  const matched = /(\d+)/.exec(label ?? "");
+  return matched ? Number(matched[1]) : null;
+}
+
+function orderPostCount() {
+  return bucket.requests.filter(
+    (entry) => entry.path === "/api/orders" && entry.method === "POST",
+  ).length;
+}
+
+/** 会话与购物袋相关的请求顺序，写入报告供验收文档核对。 */
+function apiTimeline(fromAt) {
+  const watched = new Set([
+    "/api/orders",
+    "/api/cart",
+    "/api/auth/me",
+    "/api/auth/login",
+    "/api/auth/logout",
+  ]);
+  return bucket.responses
+    .filter(
+      (entry) =>
+        entry.at >= fromAt &&
+        (watched.has(entry.path) || entry.path.startsWith("/api/orders/")),
+    )
+    .map((entry) => ({
+      at: new Date(entry.at).toISOString(),
+      method: entry.method,
+      path: entry.path,
+      status: entry.status,
+    }));
+}
+
 async function openDirectCheckout(page, skuId, key, userId, quantity = 1) {
   await page.goto(WEB + "/");
   await setBeginMarker(page, key, userId);
@@ -284,11 +384,59 @@ async function openDirectCheckout(page, skuId, key, userId, quantity = 1) {
   await checkoutReady(page);
 }
 
+/**
+ * 打开立即购买结算页，并等待两次页面加载各自的购物袋刷新都落定后再返回。
+ * 这样随后登记的 `network.cartQueue` 请求门只会捕获下单/查单成功后的那次刷新，
+ * 不会误拦页面加载时的购物袋请求。
+ */
+async function openDirectCheckoutForCartRace(page, skuId, key, userId, quantity = 1) {
+  const plainCart = () =>
+    page
+      .waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/cart" &&
+          response.request().method() === "GET",
+        { timeout: 20_000 },
+      )
+      .catch(() => undefined);
+  const first = plainCart();
+  await page.goto(WEB + "/");
+  await first;
+  await setBeginMarker(page, key, userId);
+  const second = plainCart();
+  await page.goto(
+    `${WEB}/checkout?skuId=${encodeURIComponent(skuId)}&quantity=${quantity}&submission=${encodeURIComponent(key)}`,
+  );
+  await checkoutReady(page);
+  await second;
+  await wait(200);
+}
+
 async function backToCartAndReturn(page) {
+  // 购物袋页面的数据请求在进入 /cart 时发出；返回前先等它落定，避免把「仍在挂载的
+  // 结算页」当成已离开的页面。
+  const cartLoaded = page
+    .waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/cart" &&
+        response.request().method() === "GET",
+      { timeout: 15_000 },
+    )
+    .catch(() => undefined);
   await page.locator("a.lm-back-link").click();
   await page.waitForURL((url) => url.pathname === "/cart");
+  // URL 变化早于 React 提交路由：必须等购物袋页面的可见标志出现，确认结算界面已卸载，
+  // 再执行浏览器返回；否则 goBack 可能在路由仍是 /checkout 时触发，返回后停留在结算页。
+  await page.locator('h1:has-text("购物车")').waitFor({ state: "visible", timeout: 20_000 });
+  await cartLoaded;
+  await waitFor(
+    async () => (await page.locator(".lm-checkout-page").count()) === 0,
+    "结算界面已卸载",
+    15_000,
+  );
   await page.goBack();
   await page.waitForURL((url) => url.pathname === "/checkout");
+  // 返回后同样等 URL 与恢复页渲染都完成，避免后续断言读到过渡状态。
   try {
     await page.locator(".lm-recovery-card").waitFor({ state: "visible", timeout: 20_000 });
   } catch {
@@ -403,20 +551,29 @@ function watchPage(page, bucket) {
   return bucket;
 }
 
-function orderGate(queue, job = {}) {
+function holdResponse(queue, job = {}) {
   const ready = deferred();
   const release = deferred();
   queue.push(async (route) => {
     job.route = route;
     job.request = route.request();
     job.postData = route.request().postDataJSON();
+    job.heldAt = Date.now();
     ready.resolve();
     const action = await release.promise;
     job.action = action;
+    job.releasedAt = Date.now();
     try {
       if (action.type === "continue") return await route.continue();
       if (action.type === "abort") return await route.abort("failed");
       if (action.type === "fulfill") return await route.fulfill(action.response);
+      if (action.type === "server-logout-then-continue") {
+        // 让服务端真实注销当前 Cookie 的会话，再把请求放行，得到真实 401 AUTH_REQUIRED。
+        const cookie = job.request.headers()["cookie"] ?? "";
+        const logout = await apiRequest("/auth/logout", { method: "POST", cookie });
+        job.logoutStatus = logout.status;
+        return await route.continue();
+      }
       if (action.type === "proxy") {
         // 先真实请求服务端并记录状态，再把同一响应交还给仍挂起的旧实例。
         const response = await route.fetch();
@@ -431,7 +588,8 @@ function orderGate(queue, job = {}) {
       return await route.continue();
     } catch (error) {
       job.error = error instanceof Error ? error.message : String(error);
-      throw error;
+      // 页面可能已先一步取消该请求（例如前端真实超时后 abort），记录而不抛出，
+      // 避免在路由回调里产生未处理的拒绝。
     }
   });
   return { ready: ready.promise, release: (action) => release.resolve(action), job };
@@ -445,6 +603,10 @@ async function installOrderRouter(page, state) {
       const gate = state.orderQueue.shift();
       if (gate) return gate(route);
     }
+    if (path === "/api/cart" && request.method() === "GET") {
+      const gate = state.cartQueue.shift();
+      if (gate) return gate(route);
+    }
     if (path === "/api/orders/preview" && request.method() === "POST" && state.previewHook) {
       const hook = state.previewHook;
       state.previewHook = null;
@@ -454,39 +616,66 @@ async function installOrderRouter(page, state) {
   });
 }
 
+/**
+ * 在已经打开的登录表单上提交并等待页头显示目标账户。登录端限流为每 IP 10 次/分钟，
+ * 场景连续切换账户时可能撞上窗口；这里只等待窗口结束并重试一次，不改动应用行为。
+ */
+async function submitLogin(page, user) {
+  await page.locator('input[name="email"]').waitFor({ state: "visible", timeout: 15_000 });
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    await page.locator('input[name="email"]').fill(user.email);
+    await page.locator('input[name="password"]').fill(user.password);
+    await page.locator('.lm-auth-form button.lm-btn.primary').click();
+    const outcome = await waitFor(
+      async () => {
+        const chip = page.locator(".lm-user-chip");
+        if ((await chip.count()) > 0 && (await chip.first().innerText()).includes(user.nickname)) {
+          return "ok";
+        }
+        const body = await page.locator("body").innerText().catch(() => "");
+        return body.includes("操作过于频繁") ? "limited" : "";
+      },
+      `登录结果（${user.nickname}）`,
+      20_000,
+    );
+    if (outcome === "ok") return;
+    if (attempt === 2) throw new Error(`登录 ${user.nickname} 在限流重试后仍失败`);
+    await wait(62_000);
+  }
+}
+
 async function loginViaUi(page, user, redirect = "/") {
   const target =
     WEB + "/login" + (redirect && redirect !== "/" ? `?redirect=${encodeURIComponent(redirect)}` : "");
   await page.goto(target);
-  await page.locator('input[name="email"]').waitFor({ state: "visible", timeout: 15_000 });
-  await page.locator('input[name="email"]').fill(user.email);
-  await page.locator('input[name="password"]').fill(user.password);
-  await page.locator('.lm-auth-form button.lm-btn.primary').click();
-  await waitFor(
-    async () => {
-      const chip = page.locator(".lm-user-chip");
-      return (await chip.count()) > 0 && (await chip.first().innerText()).includes(user.nickname);
-    },
-    `登录后显示 ${user.nickname}`,
-    20_000,
-  );
+  await submitLogin(page, user);
 }
 
 async function loginViaHeader(page, user) {
   // SPA 登录：保留同标签页内旧结算实例仍挂起的请求及其回调。
   await page.locator(".lm-auth-group a[href=\"/login\"]").click();
   await page.waitForURL((url) => url.pathname === "/login", { timeout: 15_000 });
-  await page.locator('input[name="email"]').fill(user.email);
-  await page.locator('input[name="password"]').fill(user.password);
-  await page.locator('.lm-auth-form button.lm-btn.primary').click();
+  await submitLogin(page, user);
+}
+
+/** 在同一 SPA 标签页内退出当前账户并登录下一个账户，等待页头与 /api/auth/me 都切换。 */
+async function switchAccount(page, from, to) {
+  await logoutViaUi(page);
+  await loginViaHeader(page, to);
   await waitFor(
     async () => {
-      const chip = page.locator(".lm-user-chip");
-      return (await chip.count()) > 0 && (await chip.first().innerText()).includes(user.nickname);
+      const me = await pageUser(page);
+      return me.status === 200 && me.data?.id === to.id;
     },
-    `SPA 登录后显示 ${user.nickname}`,
+    `切换到账户 ${to.nickname}`,
     20_000,
   );
+  await waitFor(
+    async () => (await page.locator(".lm-user-chip").innerText()).includes(to.nickname),
+    `页头显示 ${to.nickname}`,
+    10_000,
+  );
+  return { from: from.nickname, to: to.nickname, me: await pageUser(page) };
 }
 
 async function logoutViaUi(page) {
@@ -626,7 +815,7 @@ async function main() {
   });
   page = await context.newPage();
   bucket = watchPage(page, { requests: [], responses: [], previews: [], failed: [], pageErrors: [], consoleErrors: [] });
-  network = { orderQueue: [], previewHook: null };
+  network = { orderQueue: [], cartQueue: [], previewHook: null };
   await installOrderRouter(page, network);
 
   // ---- 隔离夹具 ----
@@ -650,6 +839,17 @@ async function main() {
     "authReal401",
     "normalCart",
     "newTab",
+    // 第七轮：迟到购物袋响应场景各用独立 SKU，便于在报告中区分请求来源。
+    "cartLate401B",
+    "cartLate401Relogin",
+    "cartQuery401",
+    "cartLate200",
+    "cartReal401",
+    "cartNetwork",
+    "cart5xx",
+    "cartBadge",
+    "legacyRecord",
+    "realTimeout",
   ];
   for (const [index, name] of skuNames.entries()) {
     const spuCode = `QA6-${stamp}-${index}`;
@@ -693,10 +893,7 @@ async function main() {
   for (const label of ["A", "B"]) {
     const email = `qa6-${label.toLowerCase()}@luomu.demo`;
     const nickname = `QA6 顾客 ${label}`;
-    let login = await apiRequest("/auth/login", {
-      method: "POST",
-      body: { email, password },
-    });
+    let login = await apiLogin(email);
     if (login.status !== 200) {
       const register = await apiRequest("/auth/register", {
         method: "POST",
@@ -706,10 +903,7 @@ async function main() {
         register.status === 201 || register.status === 409,
         `注册 ${label} 应返回 201/409，实际 ${register.status}`,
       );
-      login = await apiRequest("/auth/login", {
-        method: "POST",
-        body: { email, password },
-      });
+      login = await apiLogin(email);
     }
     assert(login.status === 200 && login.cookie, `登录 ${label} 失败：${login.status}`);
     users[label] = {
@@ -729,6 +923,8 @@ async function main() {
     userA.id,
     userB.id,
   ]);
+  // 第七轮夹具：账户 B 常驻 1 件商品，用于验证切换账户后角标来自当前账户自身刷新。
+  await addCartItem(userB.cookie, skus.cartBadge.id, 1);
   for (const [label, user] of Object.entries(users)) {
     const listed = await apiRequest("/addresses", { cookie: user.cookie });
     assert(listed.status === 200, `读取地址 ${label} 失败：${listed.status}`);
@@ -761,6 +957,7 @@ async function main() {
     ),
     skus: Object.fromEntries(Object.entries(skus).map(([name, sku]) => [name, { id: sku.id, productId: sku.productId, skuCode: sku.skuCode }])),
     couponCode,
+    cartBadge: { skuId: skus.cartBadge.id, userBCartQuantity: 1 },
     note: "所有账户、地址、商品、优惠券均为本轮隔离库虚构夹具。",
   };
 
@@ -771,7 +968,7 @@ async function main() {
   await runScenario("P1-1-409", "旧 409 只能修改它所属的待确认记录", async (scenario) => {
     const key = `qa6-409-${stamp}-${randomUUID()}`;
     const sku = skus.race409;
-    const first = orderGate(network.orderQueue);
+    const first = holdResponse(network.orderQueue);
     await openDirectCheckout(page, sku.id, key, userA.id);
     await installFetchRecorder(page);
     await submitCheckout(page);
@@ -788,7 +985,7 @@ async function main() {
     await fillRemark(page, newRemark);
     check(scenario, "remarkInNewInstance", await page.locator(".lm-remark-details textarea").inputValue());
 
-    const second = orderGate(network.orderQueue);
+    const second = holdResponse(network.orderQueue);
     await submitCheckout(page);
     await second.ready;
     check(scenario, "secondPostRemark", second.job.postData.buyerRemark);
@@ -879,7 +1076,7 @@ async function main() {
     await runScenario(variant.id, `已解决的原单不被迟到的 ${variant.action} 重新变成待确认`, async (scenario) => {
       const key = `qa6-resolved-${variant.name}-${stamp}-${randomUUID()}`;
       const sku = skus[variant.name];
-      const gate = orderGate(network.orderQueue);
+      const gate = holdResponse(network.orderQueue);
       await openDirectCheckout(page, sku.id, key, userA.id);
       await installFetchRecorder(page);
       await submitCheckout(page);
@@ -940,7 +1137,7 @@ async function main() {
   await runScenario("P1-1-old-201", "新实例仍在结算时，旧 201 不跳转也不清理新记录", async (scenario) => {
     const key = `qa6-old201-${stamp}-${randomUUID()}`;
     const sku = skus.old201;
-    const first = orderGate(network.orderQueue);
+    const first = holdResponse(network.orderQueue);
     await openDirectCheckout(page, sku.id, key, userA.id);
     await installFetchRecorder(page);
     await submitCheckout(page);
@@ -952,7 +1149,7 @@ async function main() {
     await continuePurchase(page);
     const newRemark = `QA6 旧 201 新备注-${stamp}`;
     await fillRemark(page, newRemark);
-    const second = orderGate(network.orderQueue);
+    const second = holdResponse(network.orderQueue);
     await submitCheckout(page);
     await second.ready;
     const recordBeforeOldSuccess = await pendingRecord(page, userA.id, key);
@@ -1060,7 +1257,7 @@ async function main() {
     assert(preview.couponDiscountCents === 700, "优惠券应减免 700 分");
     await checkoutReady(page);
 
-    const gate = orderGate(network.orderQueue);
+    const gate = holdResponse(network.orderQueue);
     await installFetchRecorder(page);
     await submitCheckout(page);
     await gate.ready;
@@ -1117,11 +1314,91 @@ async function main() {
     await page.screenshot({ path: join(outDir, "p1-1-concurrent-single-order.png"), fullPage: true });
   });
 
+  await runScenario("P1-1-real-timeout", "真实 20 秒超时后通过只读查询恢复原单", async (scenario) => {
+    const key = `qa7-timeout-${stamp}-${randomUUID()}`;
+    const sku = skus.realTimeout;
+    const gate = holdResponse(network.orderQueue);
+    await openDirectCheckout(page, sku.id, key, userA.id);
+    await installFetchRecorder(page);
+    const postsBeforeSubmit = orderPostCount();
+    const submittedAt = Date.now();
+    await submitCheckout(page);
+    await gate.ready;
+    check(scenario, "heldRequest", {
+      heldAt: new Date(gate.job.heldAt).toISOString(),
+      submittedAt: new Date(submittedAt).toISOString(),
+      submissionKey: gate.job.postData?.submissionKey,
+    });
+    // 不模拟超时：等待前端 ORDER_TIMEOUT_MS = 20s 真实触发 AbortController。
+    await waitFor(
+      async () => (await page.locator(".lm-recovery-card").count()) > 0,
+      "前端真实 20 秒超时进入恢复页",
+      30_000,
+    );
+    const timeoutResult = await waitFetchOrderRecord(
+      page,
+      key,
+      (record) => Boolean(record.error),
+      "前端真实超时的客户端结果",
+    );
+    const record = await pendingRecord(page, userA.id, key);
+    assert(record, "真实超时后应保留待确认记录");
+    assert(
+      typeof record.lastError === "string" && record.lastError.includes("超时"),
+      `恢复记录应说明超时，实际 ${record.lastError}`,
+    );
+    const elapsed = Date.now() - submittedAt;
+    assert(elapsed >= 19_000, `应真实等到约 20 秒超时，实际 ${elapsed}ms`);
+    check(scenario, "afterRealTimeout", {
+      error: timeoutResult.error,
+      lastError: record.lastError,
+      elapsedMs: elapsed,
+      url: page.url(),
+      submitLabel: await page.locator(".lm-summary-submit").innerText().catch(() => ""),
+    });
+
+    // 原请求从未到达服务端；用同标识、同报价经独立 API 创建原单，只读查询应直接打开它。
+    const preview = await waitFor(
+      () => bucket.previews.find((item) => item.request?.skuId === sku.id && item.response?.quoteToken),
+      "本次试算凭据",
+      20_000,
+    );
+    const cookie = await browserCookie(context);
+    const created = await apiRequest("/orders", {
+      method: "POST",
+      cookie,
+      body: {
+        skuId: sku.id,
+        quantity: 1,
+        addressId: preview.request.addressId,
+        submissionKey: key,
+        quoteToken: preview.response.quoteToken,
+      },
+    });
+    assert(created.status === 201, `独立创建原单应返回 201，实际 ${created.status}`);
+    const orderNo = created.data.orderNo;
+    await gate.release({ type: "abort" });
+    const postsBeforeQuery = orderPostCount();
+    await queryAction(page);
+    await page.waitForURL((url) => url.pathname === `/orders/${orderNo}`, { timeout: 20_000 });
+    const postsAfterQuery = orderPostCount();
+    assert(postsAfterQuery === postsBeforeQuery, "真实超时后的只读恢复不得补发下单 POST");
+    assert((await pendingRecord(page, userA.id, key)) === null, "只读查询打开原单后应清除记录");
+    check(scenario, "recoveredByQuery", {
+      orderNo,
+      url: page.url(),
+      orderPostsDuringQuery: postsAfterQuery - postsBeforeQuery,
+      pageOrderPosts: postsAfterQuery - postsBeforeSubmit,
+      apiOrderPosts: 1,
+    });
+    await page.screenshot({ path: join(outDir, "p1-1-real-timeout-recovered.png"), fullPage: true });
+  });
+
   // ---- P1-2 ----
   await runScenario("P1-2-account-b", "旧账户的下单 401 不得注销当前账户 B", async (scenario) => {
     const key = `qa6-auth-b-${stamp}-${randomUUID()}`;
     const sku = skus.authOther;
-    const gate = orderGate(network.orderQueue);
+    const gate = holdResponse(network.orderQueue);
     await openDirectCheckout(page, sku.id, key, userA.id);
     await installFetchRecorder(page);
     await submitCheckout(page);
@@ -1179,7 +1456,7 @@ async function main() {
   await runScenario("P1-2-account-a-relogin", "同一账户退出后重新登录，旧会话 401 不影响新会话", async (scenario) => {
     const key = `qa6-auth-a-${stamp}-${randomUUID()}`;
     const sku = skus.authSame;
-    const gate = orderGate(network.orderQueue);
+    const gate = holdResponse(network.orderQueue);
     await openDirectCheckout(page, sku.id, key, userA.id);
     await installFetchRecorder(page);
     await submitCheckout(page);
@@ -1308,6 +1585,568 @@ async function main() {
       recordCleared: true,
     });
     await page.screenshot({ path: join(outDir, "p1-2-real-401-recovered-order.png"), fullPage: true });
+  });
+
+  // ---- 第七轮：下单/查单成功后的购物袋刷新与会话隔离 ----
+  await runScenario("P1-cart-late-401-b", "下单成功触发的购物袋刷新，旧会话 401 不得注销账户 B", async (scenario) => {
+    const startedAt = Date.now();
+    const key = `qa7-cart-b-${stamp}-${randomUUID()}`;
+    const sku = skus.cartLate401B;
+    await openDirectCheckoutForCartRace(page, sku.id, key, userA.id);
+    // 页面加载时的购物袋刷新已落定，这里登记的门只会捕获下单成功后的刷新。
+    const cartGate = holdResponse(network.cartQueue);
+    await installFetchRecorder(page);
+    await installSignoutRecorder(page);
+    await submitCheckout(page);
+    await page.waitForURL((url) => url.pathname.startsWith("/orders/"), { timeout: 25_000 });
+    const orderNo = page.url().split("/").pop();
+    await cartGate.ready;
+    const meBeforeSwitch = await pageUser(page);
+    assert(meBeforeSwitch.status === 200 && meBeforeSwitch.data.id === userA.id, "下单后 /auth/me 应为账户 A");
+    const postsBeforeSwitch = orderPostCount();
+    check(scenario, "delayedCartRequest", {
+      method: "GET",
+      path: "/api/cart",
+      trigger: "normal-order-success",
+      heldAt: new Date(cartGate.job.heldAt).toISOString(),
+      heldOnPath: new URL(page.url()).pathname,
+      orderNo,
+      note: "本轮延迟的是购物袋 GET /api/cart 的 401，不是第六轮的下单 POST /api/orders 401",
+    });
+
+    const switched = await switchAccount(page, userA, userB);
+    await waitFor(async () => (await cartBadgeCount(page)) === 1, "账户 B 自己的购物袋刷新完成", 20_000);
+    check(scenario, "accountSwitch", {
+      ...switched,
+      header: await page.locator(".lm-user-chip").innerText(),
+      cartBadge: await cartBadgeCount(page),
+    });
+
+    await cartGate.release({
+      type: "fulfill",
+      response: {
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({ code: "AUTH_REQUIRED", error: "QA7 模拟旧会话购物袋 401" }),
+      },
+    });
+    const late = await waitFetchCartRecord(page, (record) => record.status === 401, "账户 B 页面收到旧购物袋 401");
+    await wait(800);
+    const signouts = await signoutEvents(page);
+    const meAfter = await pageUser(page);
+    assert(meAfter.status === 200 && meAfter.data.id === userB.id, "迟到购物袋 401 不得影响 B 的会话");
+    assert(
+      (await page.locator(".lm-user-chip").innerText()).includes(userB.nickname),
+      "页头仍应显示账户 B",
+    );
+    assert(signouts.length === 0, `迟到购物袋 401 不得派发全局退出，实际 ${signouts.length} 次`);
+    assert((await cartBadgeCount(page)) === 1, "迟到购物袋 401 不得改动 B 的角标");
+    assert(
+      new URL(page.url()).pathname === "/",
+      `旧 401 不得把账户 B 推到登录页，实际 ${page.url()}`,
+    );
+
+    await page.locator('.lm-tool-link[href="/orders"]').click();
+    await page.waitForURL((url) => url.pathname === "/orders", { timeout: 15_000 });
+    await page.locator("h1:has-text('我的订单')").waitFor({ state: "visible", timeout: 20_000 });
+    const ordersResponse = await page.evaluate(async () => {
+      const response = await fetch("/api/orders");
+      return { status: response.status, data: await response.json().catch(() => null) };
+    });
+    assert(ordersResponse.status === 200, `受保护的订单页应返回 200，实际 ${ordersResponse.status}`);
+    const postsAfterRelease = orderPostCount();
+    assert(postsAfterRelease === postsBeforeSwitch, "迟到购物袋 401 后的页面访问不得产生新的下单 POST");
+    check(scenario, "afterLateCart401", {
+      lateClientResponse: late,
+      releasedAt: new Date(cartGate.job.releasedAt).toISOString(),
+      header: await page.locator(".lm-user-chip").innerText(),
+      me: { status: meAfter.status, id: meAfter.data.id },
+      protectedOrdersPage: { url: page.url(), status: ordersResponse.status },
+      cartBadge: await cartBadgeCount(page),
+      signoutEvents: signouts,
+      orderPostsAfterRelease: postsAfterRelease - postsBeforeSwitch,
+      requestSequence: apiTimeline(startedAt),
+    });
+    await page.screenshot({ path: join(outDir, "p1-cart-late-401-b-keeps-b.png"), fullPage: true });
+    await logoutViaUi(page);
+    await loginViaUi(page, userA);
+  });
+
+  await runScenario("P1-cart-late-401-relogin", "同一账户退出再登录，旧购物袋 401 不影响新会话", async (scenario) => {
+    const key = `qa7-cart-a-${stamp}-${randomUUID()}`;
+    const sku = skus.cartLate401Relogin;
+    await openDirectCheckoutForCartRace(page, sku.id, key, userA.id);
+    // 页面加载时的购物袋刷新已落定，这里登记的门只会捕获下单成功后的刷新。
+    const cartGate = holdResponse(network.cartQueue);
+    await installFetchRecorder(page);
+    await installSignoutRecorder(page);
+    await submitCheckout(page);
+    await page.waitForURL((url) => url.pathname.startsWith("/orders/"), { timeout: 25_000 });
+    const orderNo = page.url().split("/").pop();
+    await cartGate.ready;
+    check(scenario, "delayedCartRequest", {
+      method: "GET",
+      path: "/api/cart",
+      trigger: "normal-order-success",
+      heldAt: new Date(cartGate.job.heldAt).toISOString(),
+      heldOnPath: new URL(page.url()).pathname,
+      orderNo,
+      note: "同一账户退出再登录前的迟到购物袋 GET 401",
+    });
+
+    // 记录本次场景已经出现的购物袋响应，登录限流重试不会打断这里的等待。
+    const cartsBeforeRelogin = (await fetchCartRecords(page)).length;
+    await logoutViaUi(page);
+    await loginViaHeader(page, userA);
+    await waitFor(
+      async () =>
+        (await fetchCartRecords(page))
+          .slice(cartsBeforeRelogin)
+          .some((record) => record.status === 200),
+      "重新登录后的购物袋刷新完成",
+      130_000,
+    );
+    const meAfterLogin = await pageUser(page);
+    assert(meAfterLogin.status === 200 && meAfterLogin.data.id === userA.id, "重新登录后 /auth/me 应为账户 A");
+    const newSessionCart = (await fetchCartRecords(page)).slice(cartsBeforeRelogin).find(
+      (record) => record.status === 200,
+    );
+    check(scenario, "relogin", {
+      me: { status: meAfterLogin.status, id: meAfterLogin.data.id },
+      header: await page.locator(".lm-user-chip").innerText(),
+      newSessionCartStatus: newSessionCart?.status,
+    });
+
+    await cartGate.release({
+      type: "fulfill",
+      response: {
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({ code: "AUTH_REQUIRED", error: "QA7 模拟上一会话购物袋 401" }),
+      },
+    });
+    const late = await waitFetchCartRecord(page, (record) => record.status === 401, "新会话页面收到旧购物袋 401");
+    await wait(800);
+    const signouts = await signoutEvents(page);
+    const meAfter = await pageUser(page);
+    assert(meAfter.status === 200 && meAfter.data.id === userA.id, "旧购物袋 401 不得注销新会话");
+    assert(
+      (await page.locator(".lm-user-chip").innerText()).includes(userA.nickname),
+      "页头应仍显示账户 A",
+    );
+    assert(signouts.length === 0, `旧购物袋 401 不得派发全局退出，实际 ${signouts.length} 次`);
+    assert(new URL(page.url()).pathname === "/", "旧购物袋 401 不得触发额外跳转");
+    await page.locator('.lm-tool-link[href="/orders"]').click();
+    await page.waitForURL((url) => url.pathname === "/orders", { timeout: 15_000 });
+    await page.locator("h1:has-text('我的订单')").waitFor({ state: "visible", timeout: 20_000 });
+    const ordersResponse = await page.evaluate(async () => {
+      const response = await fetch("/api/orders");
+      return { status: response.status };
+    });
+    assert(ordersResponse.status === 200, `受保护的订单页应返回 200，实际 ${ordersResponse.status}`);
+    check(scenario, "afterOldCart401", {
+      lateClientResponse: late,
+      releasedAt: new Date(cartGate.job.releasedAt).toISOString(),
+      header: await page.locator(".lm-user-chip").innerText(),
+      me: { status: meAfter.status, id: meAfter.data.id },
+      protectedOrdersPage: { url: page.url(), status: ordersResponse.status },
+      signoutEvents: signouts,
+      orderPostsAfterRelease: orderPostCount(),
+    });
+    await page.screenshot({
+      path: join(outDir, "p1-cart-late-401-relogin-stays-logged-in.png"),
+      fullPage: true,
+    });
+  });
+
+  await runScenario("P1-cart-late-401-query", "查询原单成功触发的购物袋刷新，旧会话 401 不得注销账户 B", async (scenario) => {
+    const startedAt = Date.now();
+    const key = `qa7-cart-query-${stamp}-${randomUUID()}`;
+    const sku = skus.cartQuery401;
+    const first = holdResponse(network.orderQueue);
+    await openDirectCheckout(page, sku.id, key, userA.id);
+    await installFetchRecorder(page);
+    await installSignoutRecorder(page);
+    await submitCheckout(page);
+    await first.ready;
+    // 页面这次提交以网络中断结束，留下待确认记录与只读恢复入口。
+    await first.release({ type: "abort" });
+    const aborted = await waitFetchOrderRecord(
+      page,
+      key,
+      (record) => Boolean(record.error),
+      "页面提交以网络中断结束",
+    );
+    await page.locator(".lm-recovery-card").waitFor({ state: "visible", timeout: 20_000 });
+    check(scenario, "abortedSubmit", { error: aborted.error, url: page.url() });
+
+    // 同标识、同报价在服务端创建真实订单；页面的只读查询会找到它并触发购物袋刷新。
+    const preview = await waitFor(
+      () => bucket.previews.find((item) => item.request?.skuId === sku.id && item.response?.quoteToken),
+      "本次试算凭据",
+      20_000,
+    );
+    const cookie = await browserCookie(context);
+    const created = await apiRequest("/orders", {
+      method: "POST",
+      cookie,
+      body: {
+        skuId: sku.id,
+        quantity: 1,
+        addressId: preview.request.addressId,
+        submissionKey: key,
+        quoteToken: preview.response.quoteToken,
+      },
+    });
+    assert(created.status === 201, `独立创建真实订单应返回 201，实际 ${created.status}`);
+    const orderNo = created.data.orderNo;
+
+    const cartGate = holdResponse(network.cartQueue);
+    const postsBeforeQuery = orderPostCount();
+    await queryAction(page);
+    await page.waitForURL((url) => url.pathname === `/orders/${orderNo}`, { timeout: 20_000 });
+    await cartGate.ready;
+    assert(orderPostCount() === postsBeforeQuery, "只读查询打开原单不得补发下单 POST");
+    check(scenario, "delayedCartRequest", {
+      method: "GET",
+      path: "/api/cart",
+      trigger: "order-lookup-success",
+      heldAt: new Date(cartGate.job.heldAt).toISOString(),
+      heldOnPath: new URL(page.url()).pathname,
+      orderNo,
+      note: "查询原单成功触发的迟到购物袋 GET 401（区别于下单 POST 401）",
+    });
+
+    const switched = await switchAccount(page, userA, userB);
+    await waitFor(async () => (await cartBadgeCount(page)) === 1, "账户 B 自己的购物袋刷新完成", 20_000);
+    check(scenario, "accountSwitch", {
+      ...switched,
+      header: await page.locator(".lm-user-chip").innerText(),
+      cartBadge: await cartBadgeCount(page),
+    });
+
+    await cartGate.release({
+      type: "fulfill",
+      response: {
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({ code: "AUTH_REQUIRED", error: "QA7 模拟查询后旧会话购物袋 401" }),
+      },
+    });
+    const late = await waitFetchCartRecord(page, (record) => record.status === 401, "账户 B 页面收到查询触发的旧购物袋 401");
+    await wait(800);
+    const signouts = await signoutEvents(page);
+    const meAfter = await pageUser(page);
+    assert(meAfter.status === 200 && meAfter.data.id === userB.id, "查询触发的旧 401 不得影响 B 的会话");
+    assert((await page.locator(".lm-user-chip").innerText()).includes(userB.nickname), "页头仍应显示账户 B");
+    assert(signouts.length === 0, `查询触发的旧 401 不得派发全局退出，实际 ${signouts.length} 次`);
+    assert((await cartBadgeCount(page)) === 1, "查询触发的旧 401 不得改动 B 的角标");
+    assert(
+      new URL(page.url()).pathname === "/",
+      `查询触发的旧 401 不得把账户 B 推到登录页，实际 ${page.url()}`,
+    );
+    await page.locator('.lm-tool-link[href="/orders"]').click();
+    await page.waitForURL((url) => url.pathname === "/orders", { timeout: 15_000 });
+    await page.locator("h1:has-text('我的订单')").waitFor({ state: "visible", timeout: 20_000 });
+    const ordersResponse = await page.evaluate(async () => {
+      const response = await fetch("/api/orders");
+      return { status: response.status };
+    });
+    assert(ordersResponse.status === 200, `受保护的订单页应返回 200，实际 ${ordersResponse.status}`);
+    check(scenario, "afterLateCart401", {
+      lateClientResponse: late,
+      releasedAt: new Date(cartGate.job.releasedAt).toISOString(),
+      header: await page.locator(".lm-user-chip").innerText(),
+      me: { status: meAfter.status, id: meAfter.data.id },
+      protectedOrdersPage: { url: page.url(), status: ordersResponse.status },
+      signoutEvents: signouts,
+      orderPostsAfterQuery: orderPostCount() - postsBeforeQuery,
+      requestSequence: apiTimeline(startedAt),
+    });
+    await page.screenshot({ path: join(outDir, "p1-cart-query-late-401-keeps-b.png"), fullPage: true });
+    await logoutViaUi(page);
+    await loginViaUi(page, userA);
+  });
+
+  await runScenario("P1-cart-late-200", "迟到的旧购物袋 200 不得覆盖当前账户的角标", async (scenario) => {
+    const key = `qa7-cart-200-${stamp}-${randomUUID()}`;
+    const sku = skus.cartLate200;
+    // 账户 A 的购物袋 3 件，账户 B 的 1 件（夹具）；数量不同才能区分旧响应是否被应用。
+    await addCartItem(userA.cookie, skus.cartBadge.id, 3);
+    await openDirectCheckoutForCartRace(page, sku.id, key, userA.id);
+    // 页面加载时的购物袋刷新已落定，这里登记的门只会捕获下单成功后的刷新。
+    const cartGate = holdResponse(network.cartQueue);
+    await installFetchRecorder(page);
+    await installSignoutRecorder(page);
+    await submitCheckout(page);
+    await page.waitForURL((url) => url.pathname.startsWith("/orders/"), { timeout: 25_000 });
+    const orderNo = page.url().split("/").pop();
+    await cartGate.ready;
+    const staleCart = await apiRequest("/cart", { cookie: userA.cookie });
+    assert(staleCart.status === 200, `读取账户 A 购物袋应返回 200，实际 ${staleCart.status}`);
+    const staleTotal = staleCart.data.items.reduce((total, item) => total + item.quantity, 0);
+    assert(staleTotal === 3, `账户 A 购物袋应为 3 件，实际 ${staleTotal}`);
+    check(scenario, "delayedCartRequest", {
+      method: "GET",
+      path: "/api/cart",
+      trigger: "normal-order-success",
+      heldAt: new Date(cartGate.job.heldAt).toISOString(),
+      heldOnPath: new URL(page.url()).pathname,
+      orderNo,
+      staleTotal,
+    });
+
+    const switched = await switchAccount(page, userA, userB);
+    await waitFor(async () => (await cartBadgeCount(page)) === 1, "账户 B 自己的购物袋刷新完成", 20_000);
+    check(scenario, "accountSwitch", {
+      ...switched,
+      header: await page.locator(".lm-user-chip").innerText(),
+      cartBadge: await cartBadgeCount(page),
+    });
+
+    await cartGate.release({
+      type: "fulfill",
+      response: { status: 200, contentType: "application/json", body: JSON.stringify(staleCart.data) },
+    });
+    const late = await waitFetchCartRecord(page, (record) => {
+      if (record.status !== 200) return false;
+      try {
+        const total = JSON.parse(record.text).items.reduce((sum, item) => sum + item.quantity, 0);
+        return total === 3;
+      } catch {
+        return false;
+      }
+    }, "账户 B 页面收到旧购物袋 200");
+    await wait(800);
+    const badgeAfter = await cartBadgeCount(page);
+    const meAfter = await pageUser(page);
+    const signouts = await signoutEvents(page);
+    assert(badgeAfter === 1, `旧 200 不得覆盖 B 的角标，实际 ${badgeAfter}`);
+    assert(meAfter.status === 200 && meAfter.data.id === userB.id, "旧 200 不得影响 B 的会话");
+    assert(signouts.length === 0, "旧 200 不得派发退出事件");
+    check(scenario, "afterLateCart200", {
+      lateClientResponse: late,
+      releasedAt: new Date(cartGate.job.releasedAt).toISOString(),
+      header: await page.locator(".lm-user-chip").innerText(),
+      me: { status: meAfter.status, id: meAfter.data.id },
+      cartBadge: badgeAfter,
+      signoutEvents: signouts,
+      orderPostsAfterRelease: orderPostCount(),
+    });
+    await page.screenshot({ path: join(outDir, "p1-cart-late-200-keeps-b-badge.png"), fullPage: true });
+    // 清理账户 A 的 3 件夹具，避免影响后续购物袋结算用例。
+    await rows("DELETE FROM lm_cart_items WHERE user_id = ? AND sku_id = ?", [userA.id, skus.cartBadge.id]);
+    await logoutViaUi(page);
+    await loginViaUi(page, userA);
+  });
+
+  await runScenario("P1-cart-real-401", "当前会话真实购物袋 401 仍走登录失效并可重新登录", async (scenario) => {
+    const key = `qa7-cart-real-${stamp}-${randomUUID()}`;
+    const sku = skus.cartReal401;
+    const postsBeforeSubmit = orderPostCount();
+    await openDirectCheckoutForCartRace(page, sku.id, key, userA.id);
+    // 页面加载时的购物袋刷新已落定，这里登记的门只会捕获下单成功后的刷新。
+    const cartGate = holdResponse(network.cartQueue);
+    await installFetchRecorder(page);
+    await installSignoutRecorder(page);
+    await submitCheckout(page);
+    await page.waitForURL((url) => url.pathname.startsWith("/orders/"), { timeout: 25_000 });
+    const orderNo = page.url().split("/").pop();
+    await cartGate.ready;
+    // 服务端真实注销浏览器当前 Cookie 的会话，再放行购物袋请求 → 真实 401 AUTH_REQUIRED。
+    await cartGate.release({ type: "server-logout-then-continue" });
+    const unauthorized = await waitFetchCartRecord(
+      page,
+      (record) => record.status === 401,
+      "当前会话真实购物袋 401",
+    );
+    assert(cartGate.job.logoutStatus === 204, `服务端注销应返回 204，实际 ${cartGate.job.logoutStatus}`);
+    await waitFor(async () => (await signoutEvents(page)).length >= 1, "真实 401 触发登录失效", 15_000);
+    await page.waitForURL((url) => url.pathname === "/login", { timeout: 15_000 });
+    const redirect = new URL(page.url()).searchParams.get("redirect");
+    assert(redirect === `/orders/${orderNo}`, `重新登录回跳应指回原订单，实际 ${redirect}`);
+    const postsBeforeLogin = orderPostCount();
+    assert(postsBeforeLogin === postsBeforeSubmit + 1, "下单成功应恰好产生 1 次 POST /api/orders");
+    check(scenario, "realSession401", {
+      lateClientResponse: unauthorized,
+      status: unauthorized.status,
+      loginRedirect: redirect,
+      signoutEvents: await signoutEvents(page),
+      url: page.url(),
+    });
+
+    await submitLogin(page, userA);
+    await page.waitForURL((url) => url.pathname === `/orders/${orderNo}`, { timeout: 25_000 });
+    const meAfter = await pageUser(page);
+    assert(meAfter.status === 200 && meAfter.data.id === userA.id, "重新登录后 /auth/me 应为账户 A");
+    assert(
+      (await page.locator(".lm-user-chip").innerText()).includes(userA.nickname),
+      "重新登录后页头应显示账户 A",
+    );
+    assert(orderPostCount() === postsBeforeLogin, "重新登录恢复不得补发下单 POST");
+    check(scenario, "afterRelogin", {
+      url: page.url(),
+      header: await page.locator(".lm-user-chip").innerText(),
+      me: { status: meAfter.status, id: meAfter.data.id },
+      signoutEvents: await signoutEvents(page),
+      orderPostsDuringRelogin: orderPostCount() - postsBeforeLogin,
+    });
+    await page.screenshot({ path: join(outDir, "p1-cart-real-401-relogin.png"), fullPage: true });
+  });
+
+  for (const variant of [
+    { id: "P1-cart-network", name: "cartNetwork", file: "network", label: "网络失败", release: { type: "abort" }, expect: (record) => Boolean(record.error) },
+    {
+      id: "P1-cart-5xx",
+      name: "cart5xx",
+      file: "5xx",
+      label: "5xx",
+      release: {
+        type: "fulfill",
+        response: {
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ code: "INTERNAL_ERROR", error: "QA7 模拟购物袋 5xx" }),
+        },
+      },
+      expect: (record) => record.status === 503,
+    },
+  ]) {
+    await runScenario(variant.id, `购物袋刷新遇到${variant.label}不得注销当前账户`, async (scenario) => {
+      const key = `qa7-cart-${variant.name}-${stamp}-${randomUUID()}`;
+      const sku = skus[variant.name];
+      const postsBefore = orderPostCount();
+      await openDirectCheckoutForCartRace(page, sku.id, key, userA.id);
+      // 页面加载时的购物袋刷新已落定，这里登记的门只会捕获下单成功后的刷新。
+      const cartGate = holdResponse(network.cartQueue);
+      await installFetchRecorder(page);
+      await installSignoutRecorder(page);
+      await submitCheckout(page);
+      await page.waitForURL((url) => url.pathname.startsWith("/orders/"), { timeout: 25_000 });
+      const orderNo = page.url().split("/").pop();
+      await cartGate.ready;
+      await cartGate.release(variant.release);
+      const late = await waitFetchCartRecord(
+        page,
+        variant.expect,
+        `账户 A 页面收到购物袋${variant.label}`,
+      );
+      await wait(800);
+      const signouts = await signoutEvents(page);
+      const meAfter = await pageUser(page);
+      assert(signouts.length === 0, `购物袋${variant.label}不得派发全局退出，实际 ${signouts.length} 次`);
+      assert(meAfter.status === 200 && meAfter.data.id === userA.id, `购物袋${variant.label}不得注销账户 A`);
+      assert(
+        (await page.locator(".lm-user-chip").innerText()).includes(userA.nickname),
+        "页头仍应显示账户 A",
+      );
+      assert(new URL(page.url()).pathname === `/orders/${orderNo}`, "购物袋刷新失败不得离开订单页");
+      assert(orderPostCount() === postsBefore + 1, "本场景应只有一次下单 POST");
+      await page.locator('.lm-tool-link[href="/orders"]').click();
+      await page.waitForURL((url) => url.pathname === "/orders", { timeout: 15_000 });
+      await page.locator("h1:has-text('我的订单')").waitFor({ state: "visible", timeout: 20_000 });
+      const ordersResponse = await page.evaluate(async () => {
+        const response = await fetch("/api/orders");
+        return { status: response.status };
+      });
+      assert(ordersResponse.status === 200, `受保护的订单页应返回 200，实际 ${ordersResponse.status}`);
+      check(scenario, "afterTransientCartError", {
+        lateClientResponse: late,
+        releasedAt: new Date(cartGate.job.releasedAt).toISOString(),
+        header: await page.locator(".lm-user-chip").innerText(),
+        me: { status: meAfter.status, id: meAfter.data.id },
+        protectedOrdersPage: { url: page.url(), status: ordersResponse.status },
+        signoutEvents: signouts,
+        orderPostsDuringScenario: orderPostCount() - postsBefore,
+      });
+      await page.screenshot({
+        path: join(outDir, `p1-cart-${variant.file}-ignored.png`),
+        fullPage: true,
+      });
+    });
+  }
+
+  await runScenario("P1-legacy-record", "无 attemptId 的旧恢复记录仍可读取并只读查询", async (scenario) => {
+    const key = `qa7-legacy-${stamp}-${randomUUID()}`;
+    const sku = skus.legacyRecord;
+    const legacyName = `luomu.checkout.submission.${key}`;
+    const session = await pageUser(page).catch(() => ({ status: 0 }));
+    if (session.status !== 200 || session.data?.id !== userA.id) await loginViaUi(page, userA);
+    const postsBeforeQuery = orderPostCount();
+    // 第三轮格式：没有 attemptId、没有快照，键也不带账户 ID；本轮不得因此读不到或误删。
+    await page.evaluate(
+      ([name, submissionKey, owner, skuId, addressId, lastError]) => {
+        sessionStorage.setItem(
+          name,
+          JSON.stringify({
+            key: submissionKey,
+            userId: owner,
+            payload: { kind: "direct", skuId, quantity: 1, addressId },
+            createdAt: new Date().toISOString(),
+            lastError,
+          }),
+        );
+      },
+      [
+        legacyName,
+        key,
+        userA.id,
+        sku.id,
+        userA.address.id,
+        "QA7 旧版本记录：上次提交没有收到可确认的响应。",
+      ],
+    );
+    await page.goto(
+      `${WEB}/checkout?skuId=${encodeURIComponent(sku.id)}&quantity=1&submission=${encodeURIComponent(key)}`,
+    );
+    await page.locator(".lm-recovery-card").waitFor({ state: "visible", timeout: 20_000 });
+    const legacyRecord = await page.evaluate(
+      (name) => JSON.parse(sessionStorage.getItem(name)),
+      legacyName,
+    );
+    assert(legacyRecord, "旧记录应写入 sessionStorage 供页面读取");
+    assert(!("attemptId" in legacyRecord), "夹具必须是没有任何 attemptId 的旧记录");
+    const summary = page.locator(".lm-recovery-summary-box");
+    await summary.waitFor({ state: "visible", timeout: 15_000 });
+    await summary.locator("summary").click();
+    const summaryText = await summary.innerText();
+    assert(summaryText.includes(`SKU ${sku.id}`), "旧记录应显示原提交的 SKU 与件数");
+    assert(summaryText.includes(String(userA.address.id)), "旧记录应显示原收货地址编号");
+    check(scenario, "legacyRecord", {
+      key,
+      name: legacyName,
+      hasAttemptId: false,
+      summaryIncludesSku: summaryText.includes(`SKU ${sku.id}`),
+      summaryIncludesAddressId: summaryText.includes(String(userA.address.id)),
+      url: page.url(),
+    });
+
+    await queryAction(page);
+    await waitFor(
+      async () => (await page.locator(".lm-recovery-card").innerText()).includes("暂未查到订单"),
+      "旧记录的只读查询返回无记录",
+      20_000,
+    );
+    assert(orderPostCount() === postsBeforeQuery, "旧记录的只读查询不得补发下单 POST");
+    await page.reload();
+    await page.locator(".lm-recovery-card").waitFor({ state: "visible", timeout: 20_000 });
+    const legacyAfterReload = await page.evaluate(
+      (name) => sessionStorage.getItem(name),
+      legacyName,
+    );
+    assert(legacyAfterReload, "刷新后旧记录仍应保留");
+    const summaryAfterReload = page.locator(".lm-recovery-summary-box");
+    await summaryAfterReload.waitFor({ state: "visible", timeout: 15_000 });
+    await summaryAfterReload.locator("summary").click();
+    const reloadText = await summaryAfterReload.innerText();
+    assert(reloadText.includes(`SKU ${sku.id}`), "刷新后旧记录仍应可读取");
+    check(scenario, "afterReload", {
+      recordStillThere: true,
+      url: page.url(),
+      summaryIncludesSku: reloadText.includes(`SKU ${sku.id}`),
+      orderPostsDuringQuery: orderPostCount() - postsBeforeQuery,
+    });
+    await page.screenshot({ path: join(outDir, "p1-legacy-record.png"), fullPage: true });
   });
 
   // ---- 第五轮回归 + 常规购买 ----
