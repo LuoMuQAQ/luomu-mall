@@ -17,6 +17,26 @@
 | 自动化 | `typecheck`、`build` 通过；`test:unit` 4/4；`test:integration` 22/22 |
 | P2 交付补正 | 第三轮 17 个图片链接已补 `round3/` 前缀；手机视口标注已按实际尺寸更正；新增格式无效与格式有效但不存在两张独立截图；晚到保存失败使用红色错误样式并保留抽屉、草稿、焦点 |
 
+## 实际请求与响应
+
+| 场景 | 实际请求 | 响应 | 订单 / 界面结果 |
+| --- | --- | --- | --- |
+| 首次提交被拦截 | `POST /api/orders`（浏览器 `block-once`） | 未到服务端 | 页面进入待确认，订单数 0 |
+| 确认提交结果 | `GET /api/orders/submissions/3eeffa15-2b7c-4e10-b9e3-e19aa6b487de` | `200 {found:false}` | 显示「暂未查到订单」，不创建订单 |
+| 继续购买 | `POST /api/orders/preview` | `200`（3 件、¥1,002.00） | 显示最新报价，提交按钮可用 |
+| 明确提交 | `POST /api/orders` | `201` | 订单 `LMDE0849DAE328CA65B346E0F2` |
+| 原单已创建、价格变化 | `POST /api/orders`（服务端 `201`，浏览器丢弃响应）→ `GET /api/orders/submissions/:key` | `200 found` | 打开 `LM3B4032339568EBFE789E78FE` 原快照 |
+| 原单不存在、地址/券变化 | `GET .../submissions/:key` → `POST /api/orders/preview` | `200 {found:false}` → `409 COUPON_UNAVAILABLE` | 显示最新地址，提交禁用；清除券后新报价 |
+| 购物袋已消费 | `GET /api/orders/submissions/:key` | `200 found` | 打开 `LM4B6BBB020E38A1128DB53C1C`；同时 `/api/cart` 可为 `200 []`、`500` 或挂起 |
+| 旧 items 链接 | `GET /api/orders/submissions/:key` | `200 found` | 打开同一订单 `LM4B6BBB020E38A1128DB53C1C` |
+| 401 恢复 | `GET /api/orders/submissions/17e9e510-d3b5-481a-8a88-cae0b8cf1c89` → 登录 → 再次 `GET` | `401` → 登录 `200` → `200 found` | 打开 `LM6134BD5039580F2BCD7304B0` |
+| 新标签页 / 禁止存储 | `GET /api/orders/submissions/:key` | `200 found` | 打开同一订单 `LM6134BD5039580F2BCD7304B0` |
+| 两个实例 | 两个标签页分别 `GET /api/orders/submissions/:key` | 均 `200 found` | 均打开 `LM35F2F0AA87663428F1F094B7` |
+| 账户 B 查询 A 的标识 | `GET /api/orders/submissions/:key`（账户 B） | `200 {found:false}` | 不显示 A 的商品/地址/订单号 |
+| 查询无记录后原 POST 晚到 | `GET ...` → 延迟 `POST /api/orders` → `GET ...` | `200 false` → `201` → `200 found` | 打开 `LMF5FA4A2165CEF33BB815CB98` |
+| 正常立即购买 + 券 | `POST /api/orders` | `201` | 订单 `LMAE4907DAD39DDBA45426EDBD`，实付 `¥309.00`；支付后 `PAID` |
+| 正常购物袋 + 换地址 | `POST /api/orders` | `201` | 订单 `LM9972561F44A114D84B7C29E4`，地址 A2，实付 `¥358.00` |
+
 ## P1-1 确认提交结果只读
 
 ### 复现与请求记录
