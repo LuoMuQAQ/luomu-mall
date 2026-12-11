@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-11T05:52:00.000Z",
+  "title": "Design System: 落木 · LUOMU",
+  "extensions": {
+    "colorMeta": {
+      "ink-black": {
+        "role": "primary",
+        "displayName": "Ink Black",
+        "canonical": "#18181b",
+        "tonalRamp": ["#09090b", "#18181b", "#27272a", "#3f3f46", "#52525b", "#71717a", "#a1a1aa", "#e4e4e7"]
+      },
+      "vermilion-price": {
+        "role": "secondary",
+        "displayName": "Vermilion Price",
+        "canonical": "#c23a2b",
+        "tonalRamp": ["#450a0a", "#7f1d1d", "#a52f22", "#c23a2b", "#dc5849", "#e6b8b2", "#f7dcd8", "#fdf2f0"]
+      },
+      "canvas-white": {
+        "role": "neutral",
+        "displayName": "Canvas White",
+        "canonical": "#ffffff",
+        "tonalRamp": ["#18181b", "#3f3f46", "#5c5c66", "#a1a1aa", "#d4d4d8", "#e4e4e7", "#f7f7f8", "#ffffff"]
+      },
+      "gallery-stone": {
+        "role": "neutral",
+        "displayName": "Gallery Stone",
+        "canonical": "#f4f3ef",
+        "tonalRamp": ["#292925", "#57564f", "#7a7870", "#9e9c93", "#b9b7af", "#d8d6cf", "#eae8e2", "#f4f3ef"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Product detail and top-level storefront titles." },
+      "headline": { "displayName": "Headline", "purpose": "Primary shelf heading and admin page titles." },
+      "title": { "displayName": "Title", "purpose": "Section headings, summaries, modals, and drawers." },
+      "numeral": { "displayName": "Numeral", "purpose": "Tabular Manrope figures for prices, countdowns, and KPIs." },
+      "body": { "displayName": "Body", "purpose": "Descriptions, reviews, form inputs, and data tables." },
+      "label": { "displayName": "Label", "purpose": "Pills, table headers, badges, and uppercase LUOMU wordmark." }
+    },
+    "shadows": [
+      {
+        "name": "overlay",
+        "value": "0 10px 28px -6px rgb(24 24 27 / 10%), 0 2px 6px rgb(24 24 27 / 4%)",
+        "purpose": "Popovers, modals, and chart tooltips only."
+      },
+      {
+        "name": "drawer",
+        "value": "-12px 0 36px rgb(24 24 27 / 12%)",
+        "purpose": "Slide-over admin detail and editor drawers."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out-quart",
+        "value": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "140-220ms interactive state transitions and gentle 1.025x gallery tile hover zoom."
+      }
+    ],
+    "breakpoints": [
+      { "name": "wide", "value": "1320px" },
+      { "name": "tablet", "value": "1120px" },
+      { "name": "compact", "value": "920px" },
+      { "name": "mobile", "value": "680px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "High-contrast ink-black primary action for adding to cart, checkout submission, and saving records.",
+      "html": "<button class=\"ds-btn-primary\" type=\"button\">加入购物袋</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 8px 18px; border: 1px solid #18181b; border-radius: 6px; background: #18181b; color: #ffffff; font-size: 14px; font-weight: 600; cursor: pointer; transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1); } .ds-btn-primary:hover { background: #27272a; border-color: #27272a; } .ds-btn-primary:focus-visible { outline: 2px solid #18181b; outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Hairline-bordered white button for secondary actions like immediate buy, filters, and CSV export.",
+      "html": "<button class=\"ds-btn-secondary\" type=\"button\">立即购买</button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 8px 18px; border: 1px solid #d4d4d8; border-radius: 6px; background: #ffffff; color: #18181b; font-size: 14px; font-weight: 600; cursor: pointer; transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms cubic-bezier(0.22, 1, 0.36, 1); } .ds-btn-secondary:hover { background: #f5f5f7; border-color: #3f3f46; } .ds-btn-secondary:focus-visible { outline: 2px solid #18181b; outline-offset: 2px; }"
+    },
+    {
+      "name": "Command Search Bar",
+      "kind": "input",
+      "refersTo": "search-command",
+      "description": "Full-pill 1.5px ink-outlined search command bar anchored at the center of the storefront header.",
+      "html": "<div class=\"ds-search\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#5c5c66\" stroke-width=\"2\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg><input type=\"text\" placeholder=\"搜索日常器物，如 无线键盘、台灯…\" /><button type=\"button\">搜索</button></div>",
+      "css": ".ds-search { display: flex; align-items: center; gap: 8px; height: 44px; max-width: 440px; padding: 0 5px 0 16px; border: 1.5px solid #18181b; border-radius: 999px; background: #ffffff; } .ds-search input { flex: 1; min-width: 0; border: 0; background: transparent; color: #18181b; font-size: 14px; outline: none; } .ds-search input::placeholder { color: #686872; } .ds-search button { height: 34px; padding: 0 18px; border: 0; border-radius: 999px; background: #18181b; color: #ffffff; font-size: 13px; font-weight: 600; cursor: pointer; } .ds-search button:hover { background: #27272a; } .ds-search:focus-within { box-shadow: 0 0 0 2px rgb(24 24 27 / 12%); }"
+    },
+    {
+      "name": "Sort Filter Pill",
+      "kind": "chip",
+      "refersTo": "pill-filter",
+      "description": "Inline sorting and category filter pill with crisp solid ink active state.",
+      "html": "<div class=\"ds-pills\"><button class=\"ds-pill active\" type=\"button\">销量优先</button><button class=\"ds-pill\" type=\"button\">评分最高</button></div>",
+      "css": ".ds-pills { display: flex; gap: 8px; } .ds-pill { min-height: 32px; padding: 4px 13px; border: 1px solid #e4e4e7; border-radius: 999px; background: #ffffff; color: #3f3f46; font-size: 13px; font-weight: 500; cursor: pointer; } .ds-pill:hover { background: #f5f5f7; border-color: #3f3f46; } .ds-pill.active { background: #18181b; border-color: #18181b; color: #ffffff; font-weight: 600; } .ds-pill:focus-visible { outline: 2px solid #18181b; outline-offset: 2px; }"
+    },
+    {
+      "name": "Voucher Ticket",
+      "kind": "custom",
+      "refersTo": "voucher-ticket",
+      "description": "Dashed-border inline coupon ticket with vermilion discount amount and copy-code control.",
+      "html": "<div class=\"ds-voucher\"><strong>减 ¥20</strong><span>满 199</span><code>WELCOME20</code><button type=\"button\">复制</button></div>",
+      "css": ".ds-voucher { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; background: #ffffff; border: 1px dashed #e6b8b2; border-radius: 6px; font-size: 12px; font-variant-numeric: tabular-nums; } .ds-voucher strong { color: #c23a2b; font-size: 14px; font-weight: 750; } .ds-voucher span { color: #5c5c66; } .ds-voucher code { font-family: ui-monospace, monospace; font-weight: 600; color: #3f3f46; } .ds-voucher button { padding: 3px 8px; border: 1px solid #d4d4d8; border-radius: 4px; background: #ffffff; color: #18181b; font-size: 12px; font-weight: 600; cursor: pointer; } .ds-voucher button:hover { background: #f5f5f7; border-color: #18181b; }"
+    },
+    {
+      "name": "Borderless Product Card",
+      "kind": "card",
+      "refersTo": "product-tile",
+      "description": "Uncropped 1:1 warm-stone gallery tile paired directly with clean typography and vermilion price on pure white.",
+      "html": "<article class=\"ds-card\"><div class=\"ds-tile\"><div class=\"ds-tile-inner\"><small>数码办公 · LM-SPU-01</small><strong>薄雾无线键盘</strong></div></div><h3>薄雾无线键盘</h3><p>轻薄布局，适合日常办公。</p><div class=\"ds-card-foot\"><strong class=\"ds-price\">¥329.00 起</strong><span>★ 5.0 · 已售 3</span></div></article>",
+      "css": ".ds-card { width: 220px; display: grid; gap: 6px; font-variant-numeric: tabular-nums; } .ds-tile { aspect-ratio: 1; background: #f4f3ef; border-radius: 8px; padding: 16px; display: flex; } .ds-tile-inner { flex: 1; border: 1px solid #b9b7af; display: grid; place-content: center; text-align: center; gap: 4px; color: #292925; } .ds-tile-inner small { font-size: 10px; color: #5c5c66; } .ds-tile-inner strong { font-size: 15px; } .ds-card h3 { margin: 4px 0 0; font-size: 15px; font-weight: 650; color: #18181b; } .ds-card p { margin: 0; font-size: 12.5px; color: #5c5c66; } .ds-card-foot { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; color: #5c5c66; } .ds-price { color: #c23a2b; font-size: 16px; font-weight: 750; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Architectural Daily Shelf",
+    "overview": "「落木 · LUOMU」 pairs the calm, zero-friction merchandising clarity of leading Chinese lifestyle department stores (网易严选, 小米有品) with a restrained white SaaS operations console for `/admin`. Rather than competing for attention with oversized marketing banners or dark decorative chrome, the storefront places command search, category wayfinding, real vouchers, and an uncropped 1:1 product gallery directly in the visitor's opening viewport.\n\nBoth surfaces speak one unified architectural grammar: pure white grounds, warm-stone square gallery frames calibrated to hold the store's 1:1 product assets without cropping, crisp 1px zinc hairlines, ink-black primary actions, and disciplined vermilion pricing set in self-hosted tabular numerals. The admin workspace strips away legacy dark-green sidebars in favor of a pure-white navigation rail, alabaster working ground, hairline-divided KPI strips, and grayscale data visualizations.",
+    "keyCharacteristics": [
+      "Pure-white borderless retail gallery on `#ffffff` with uncropped 1:1 warm-stone `#f4f3ef` product tiles",
+      "Command-search first viewport with 5-column hairline category ribbon, single-row quick-add offer bar, and dashed voucher tickets",
+      "High-contrast ink-black primary controls (`#18181b`) with vermilion (`#c23a2b`) reserved strictly for prices, voucher values, favorite hearts, and cart counts",
+      "Tabular `Manrope` self-hosted numerals paired with native Chinese sans-serif stacks across both storefront and `/admin`",
+      "Flat hairline-layered white SaaS admin workspace sharing the exact token foundation"
+    ],
+    "rules": [
+      {
+        "name": "The Vermilion Restraint Rule",
+        "body": "Vermilion (`#c23a2b`) appears only on prices, voucher values, cart count badges, and active favorite hearts—never on primary submit buttons, navigation bars, or generic decorative banners.",
+        "section": "colors"
+      },
+      {
+        "name": "The Zero-Green Legacy Rule",
+        "body": "All legacy forest-green chrome (`#1c2923`, `#266449`, `#438064`) is permanently retired from `/admin`; both storefront and admin share the same neutral ink-and-white palette.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Figures Rule",
+        "body": "Every currency amount, SKU code, stock count, 30-minute payment timer, and admin KPI inherits `font-variant-numeric: tabular-nums` so live updates never shift surrounding layout.",
+        "section": "typography"
+      },
+      {
+        "name": "The Heading Speaks Alone Rule",
+        "body": "Never place decorative kickers, uppercase English eyebrows, or tag pills above `h1`–`h3` headings; category or metadata belongs below or beside the title.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat-By-Default Rule",
+        "body": "Product cards, KPI bands, tables, and form panels carry zero drop shadow at rest; shadows enter only for true z-axis overlays (popovers, modals, drawers, chart tooltips).",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep every product image container strictly `1:1` on `#f4f3ef` with `object-fit: contain` so both `480×480` placeholder SVGs and uploaded photos stay intact without cropping borders.",
+      "Do reserve `#c23a2b` exclusively for prices, voucher values, cart count pills, and active favorite hearts.",
+      "Do use self-hosted `Manrope` with `font-variant-numeric: tabular-nums` for all prices, countdowns, and KPI numbers, keeping zero external CDN URLs for Helmet CSP compliance.",
+      "Do render product cards borderless directly on pure `#ffffff` so the gallery breathes.",
+      "Do use `lucide-react` stroke icons or `<BrandMark />` SVG consistently across both storefront and `/admin`."
+    ],
+    "donts": [
+      "Don't place kickers, eyebrows, or small category labels above `h1`–`h3` headings.",
+      "Don't nest bordered or shadowed cards inside other bordered cards.",
+      "Don't crop square product assets into `5:4` or `16:9` frames with `object-fit: cover`.",
+      "Don't introduce legacy dark-green admin tones, gradient text, decorative colored side bars on rounded boxes, or emoji icons.",
+      "Don't leave permanent default underlines on navigation, card titles, breadcrumbs, or footer links; reveal underlines on hover/focus."
+    ]
+  }
+}

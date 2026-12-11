@@ -1,96 +1,385 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { ArrowUpRight, ChevronDown, Menu, Search, ShoppingBag, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  Grid2X2,
+  Menu,
+  Search,
+  ShoppingBag,
+  X,
+} from "lucide-react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router";
 import { BrandMark } from "../../components/BrandMark";
 import { query, useAction } from "../../lib/api";
-import { memberTier, money, number } from "../../lib/format";
+import { memberTier, number } from "../../lib/format";
+import { categoryIcons } from "./ProductCard";
 import { useStore } from "./StoreContext";
-import { couponValue, Feedback, Modal } from "./StoreUI";
+import { Feedback, Modal } from "./StoreUI";
 
-function SearchForm({ initial, autoFocus, onSubmit }: { initial: string; autoFocus?: boolean; onSubmit?: () => void }) {
+const hotKeywords = ["无线键盘", "调光台灯", "双肩包", "手冲咖啡杯", "便携笔记本"];
+
+function SearchBar({
+  initial,
+  autoFocus,
+  compact = false,
+  onSubmit,
+}: {
+  initial: string;
+  autoFocus?: boolean;
+  compact?: boolean;
+  onSubmit?: () => void;
+}) {
   const [keyword, setKeyword] = useState(initial);
-  const field = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
-  useEffect(() => { if (autoFocus) field.current?.focus(); }, [autoFocus]);
+
+  useEffect(() => {
+    if (autoFocus) inputRef.current?.focus();
+  }, [autoFocus]);
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     navigate("/products" + query({ keyword: keyword.trim() }));
     onSubmit?.();
   }
-  return <form className="store-search" role="search" aria-label="搜索商城" onSubmit={submit}>
-    <input ref={field} value={keyword} aria-label="搜索商品名称" placeholder="搜索商品名称…" maxLength={160}
-      onChange={(event) => setKeyword(event.target.value)} />
-    {keyword && <button type="button" aria-label="清空搜索词" onClick={() => { setKeyword(""); field.current?.focus(); }}><X size={15} /></button>}
-    <button type="submit" aria-label="搜索"><Search size={18} /></button>
-  </form>;
+
+  return (
+    <form
+      className={compact ? "lm-search compact" : "lm-search"}
+      role="search"
+      aria-label="搜索商城商品"
+      onSubmit={submit}
+    >
+      <Search size={17} className="lm-search-lead" aria-hidden="true" />
+      <input
+        ref={inputRef}
+        value={keyword}
+        aria-label="搜索商品名称"
+        placeholder="搜索日常器物，如 无线键盘、台灯、咖啡杯…"
+        maxLength={160}
+        onChange={(event) => setKeyword(event.target.value)}
+      />
+      {keyword && (
+        <button
+          type="button"
+          className="lm-search-clear"
+          aria-label="清空搜索词"
+          onClick={() => {
+            setKeyword("");
+            inputRef.current?.focus();
+          }}
+        >
+          <X size={15} />
+        </button>
+      )}
+      <button type="submit" className="lm-search-submit">
+        搜索
+      </button>
+    </form>
+  );
 }
 
 export function StoreLayout() {
-  const { categories, coupons, user, loading, cartCount, logout } = useStore();
+  const { categories, categoryCounts, user, loading, cartCount, logout } = useStore();
   const location = useLocation();
   const navigate = useNavigate();
-  const [search, setSearch] = useState(false);
-  const [menu, setMenu] = useState(false);
-  const [account, setAccount] = useState(false);
+  const [mobileSearch, setMobileSearch] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const accountRef = useRef<HTMLDivElement>(null);
   const signout = useAction();
+
   const topCategories = categories.filter(({ parentId }) => parentId === null);
   const params = new URLSearchParams(location.search);
   const keyword = location.pathname === "/products" ? params.get("keyword") ?? "" : "";
-  const listedCategory = categories.find((category) => category.id === Number(params.get("categoryId")));
-  const categoryId = location.pathname === "/products" ? listedCategory?.parentId ?? listedCategory?.id : undefined;
-  const promo = coupons[0];
+  const listedCategory = categories.find((item) => item.id === Number(params.get("categoryId")));
+  const activeTopId =
+    location.pathname === "/products"
+      ? listedCategory?.parentId ?? listedCategory?.id
+      : undefined;
+  const showHotTerms = location.pathname === "/" || location.pathname === "/products";
+  const showCategoryRibbon =
+    location.pathname === "/" ||
+    location.pathname === "/products" ||
+    location.pathname.startsWith("/products/");
 
-  useEffect(() => { if (!location.hash) window.scrollTo(0, 0); }, [location.pathname, location.hash]);
-  function signOut() {
+  useEffect(() => {
+    if (!location.hash) window.scrollTo(0, 0);
+    setAccountOpen(false);
+    setMobileSearch(false);
+  }, [location.pathname, location.search, location.hash]);
+
+  useEffect(() => {
+    if (!accountOpen) return;
+    function onPointerDown(event: MouseEvent) {
+      if (accountRef.current && !accountRef.current.contains(event.target as Node)) {
+        setAccountOpen(false);
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setAccountOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [accountOpen]);
+
+  function handleSignOut() {
     void signout.run(async () => {
       await logout();
-      setAccount(false);
-      setMenu(false);
+      setAccountOpen(false);
+      setMenuOpen(false);
       navigate("/");
     });
   }
 
-  const categoryLinks = <><Link to="/products" aria-current={categoryId === undefined && location.pathname === "/products" ? "page" : undefined}>全部商品</Link>
-    {topCategories.map(({ id, name }) => <Link key={id} to={`/products?categoryId=${id}`} aria-current={categoryId === id ? "page" : undefined}>{name}</Link>)}</>;
-  const profileLinks = user ? <><Link to="/account">个人中心</Link><Link to="/orders">我的订单</Link><Link to="/account?tab=favorites">我的收藏</Link>
-    <button type="button" disabled={signout.busy} onClick={signOut}>退出登录</button></> : <><Link to="/login">登录</Link><Link to="/register">注册</Link></>;
+  return (
+    <div className="store-root">
+      <a className="lm-skip" href="#store-main">
+        跳转到主要内容
+      </a>
 
-  return <div className="store-root">
-    <a className="store-skip" href="#store-main">跳转到主要内容</a>
-    <div className="store-service"><div className="store-container">
-      <span>落木生活百货 · 全场免运费{promo && <> · 满 {money(promo.minOrderCents)} 享优惠码 {promo.code} {couponValue(promo)}</>}</span>
-      <Link to="/admin">管理后台 <ArrowUpRight size={13} /></Link>
-    </div></div>
-    <header className="store-header"><div className="store-container store-nav">
-      <button type="button" className="store-icon store-mobile-toggle" aria-label="打开分类菜单" aria-expanded={menu} onClick={() => setMenu(true)}><Menu size={22} /></button>
-      <Link className="store-brand" to="/" aria-label="落木商城首页"><span>落木</span></Link>
-      <nav className="store-nav-categories" aria-label="商品分类">{categoryLinks}</nav>
-      <div className="store-desktop-search"><SearchForm key={keyword} initial={keyword} /></div>
-      <div className="store-nav-tools">
-        <button type="button" className="store-icon store-mobile-toggle" aria-label="打开搜索" aria-expanded={search} onClick={() => setSearch(!search)}>{search ? <X size={21} /> : <Search size={21} />}</button>
-        <Link to="/cart" className="store-bag store-icon" aria-label={`购物袋，${cartCount} 件商品`}><ShoppingBag size={22} />
-          {cartCount > 0 && <span aria-hidden="true">{cartCount > 99 ? "99+" : number(cartCount)}</span>}</Link>
-        <Link className="store-orders-link" to="/orders">我的订单</Link>
-        <div className="store-nav-account">{!loading && (user ? <div className="store-account-menu">
-          <Link to="/account" className="store-profile-link"><span>{user.nickname}</span><b>{memberTier[user.memberTier]}</b></Link>
-          <button type="button" className="store-account-toggle" aria-label="账户操作" aria-expanded={account} onClick={() => setAccount(!account)}><ChevronDown size={16} /></button>
-          {account && <nav className="store-account-popover" aria-label="账户操作" onClick={(event) => { if ((event.target as Element).closest("a")) setAccount(false); }}>{profileLinks}<Feedback error={signout.error} /></nav>}
-        </div> : <div className="store-auth-links">{profileLinks}</div>)}</div>
+      <div className="lm-service-bar">
+        <div className="lm-container lm-service-inner">
+          <span>落木生活百货 · 全场免运费 · 未付款订单 30 分钟锁库</span>
+          <div className="lm-service-links">
+            <Link to="/orders">我的订单</Link>
+            <Link to="/account">个人中心</Link>
+            <Link to="/admin">
+              管理后台 <ArrowUpRight size={12} aria-hidden="true" />
+            </Link>
+          </div>
+        </div>
       </div>
-    </div>{search && <div className="store-mobile-search store-container"><SearchForm key={keyword} initial={keyword} autoFocus onSubmit={() => setSearch(false)} /></div>}</header>
-    {menu && <Modal title="商城导航" onClose={() => setMenu(false)}>
-      <nav className="store-drawer-links" aria-label="商城菜单" onClick={(event) => { if ((event.target as Element).closest("a")) setMenu(false); }}>
-        {categoryLinks}{!user && <Link to="/orders">我的订单</Link>}{profileLinks}<Link to="/admin">管理后台</Link>
-      </nav><Feedback error={signout.error} />
-    </Modal>}
-    <main id="store-main" tabIndex={-1}><Outlet /></main>
-    <footer className="store-footer"><div className="store-container">
-      <div className="store-footer-main">
-        <div><Link to="/" className="store-brand"><BrandMark compact /><span>落木 <b>LUOMU</b></span></Link><p>简洁实用的日常生活百货。</p></div>
-        <nav aria-label="页脚商品分类">{topCategories.map(({ id, name }) => <Link key={id} to={`/products?categoryId=${id}`}>{name}</Link>)}</nav>
-        <nav aria-label="页脚服务链接"><Link to="/account">个人中心</Link><Link to="/orders">我的订单</Link><Link to="/admin">管理后台 <ArrowUpRight size={14} /></Link></nav>
-      </div>
-    </div></footer>
-  </div>;
+
+      <header className="lm-header">
+        <div className="lm-container lm-header-inner">
+          <div className="lm-header-left">
+            <button
+              type="button"
+              className="lm-icon-btn lm-mobile-only"
+              aria-label="打开商城导航"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen(true)}
+            >
+              <Menu size={21} />
+            </button>
+            <Link className="lm-brand" to="/" aria-label="落木商城首页">
+              <BrandMark />
+              <span className="lm-brand-text">
+                落木 <small>LUOMU</small>
+              </span>
+            </Link>
+          </div>
+
+          <div className="lm-header-center">
+            <SearchBar key={keyword} initial={keyword} />
+            {showHotTerms && (
+              <div className="lm-hot-terms" aria-label="热门搜索">
+                <span>热搜：</span>
+                {hotKeywords.map((term) => (
+                  <Link key={term} to={`/products${query({ keyword: term })}`}>
+                    {term}
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="lm-header-tools">
+            {!showHotTerms && (
+              <button
+                type="button"
+                className="lm-icon-btn lm-mobile-only"
+                aria-label="打开搜索"
+                aria-expanded={mobileSearch}
+                onClick={() => setMobileSearch((open) => !open)}
+              >
+                {mobileSearch ? <X size={20} /> : <Search size={20} />}
+              </button>
+            )}
+
+            <Link
+              to="/cart"
+              className="lm-bag-link"
+              aria-label={`购物袋，${cartCount} 件商品`}
+            >
+              <ShoppingBag size={19} aria-hidden="true" />
+              <span className="lm-bag-label">购物袋</span>
+              {cartCount > 0 && (
+                <em className="lm-bag-count" aria-hidden="true">
+                  {cartCount > 99 ? "99+" : number(cartCount)}
+                </em>
+              )}
+            </Link>
+
+            <Link to="/orders" className="lm-tool-link">
+              我的订单
+            </Link>
+
+            <div className="lm-account-slot" ref={accountRef}>
+              {!loading &&
+                (user ? (
+                  <div className="lm-account-wrap">
+                    <Link to="/account" className="lm-user-chip">
+                      <span>{user.nickname}</span>
+                      <b>{memberTier[user.memberTier]}</b>
+                    </Link>
+                    <button
+                      type="button"
+                      className="lm-account-caret"
+                      aria-label="展开账户菜单"
+                      aria-expanded={accountOpen}
+                      onClick={() => setAccountOpen((open) => !open)}
+                    >
+                      <ChevronDown size={15} />
+                    </button>
+                    {accountOpen && (
+                      <nav className="lm-popover" aria-label="账户操作">
+                        <Link to="/account">个人中心</Link>
+                        <Link to="/orders">我的订单</Link>
+                        <Link to="/account?tab=favorites">我的收藏</Link>
+                        <button type="button" disabled={signout.busy} onClick={handleSignOut}>
+                          退出登录
+                        </button>
+                        <Feedback error={signout.error} />
+                      </nav>
+                    )}
+                  </div>
+                ) : (
+                  <div className="lm-auth-group">
+                    <Link to="/login">登录</Link>
+                    <span aria-hidden="true">/</span>
+                    <Link to="/register">注册</Link>
+                  </div>
+                ))}
+            </div>
+          </div>
+        </div>
+
+        {(showHotTerms || mobileSearch) && (
+          <div className="lm-mobile-search lm-container">
+            <SearchBar
+              key={keyword}
+              initial={keyword}
+              autoFocus={mobileSearch && !showHotTerms}
+              compact
+              onSubmit={() => setMobileSearch(false)}
+            />
+          </div>
+        )}
+      </header>
+
+      {showCategoryRibbon && topCategories.length > 0 && (
+        <nav className="lm-cat-ribbon" aria-label="商品分类导航">
+          <div className="lm-container lm-cat-grid">
+            {topCategories.map(({ id, slug, name }) => {
+              const Icon = categoryIcons[slug] ?? Grid2X2;
+              const current = activeTopId === id;
+              const count = categoryCounts[id];
+              return (
+                <Link
+                  key={id}
+                  to={`/products?categoryId=${id}`}
+                  aria-current={current ? "page" : undefined}
+                >
+                  <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{name}</span>
+                  {count !== undefined && <small className="lm-cat-count">{count} 件</small>}
+                </Link>
+              );
+            })}
+          </div>
+        </nav>
+      )}
+
+      {menuOpen && (
+        <Modal title="商城导航" onClose={() => setMenuOpen(false)}>
+          <div className="lm-drawer-stack">
+            <nav
+              className="lm-drawer-nav"
+              aria-label="移动端商品分类"
+              onClick={(event) => {
+                if ((event.target as Element).closest("a")) setMenuOpen(false);
+              }}
+            >
+              <Link to="/products">全部商品</Link>
+              {topCategories.map(({ id, name }) => (
+                <Link key={id} to={`/products?categoryId=${id}`}>
+                  {name}
+                </Link>
+              ))}
+            </nav>
+            <nav
+              className="lm-drawer-nav lm-drawer-account"
+              aria-label="移动端账户入口"
+              onClick={(event) => {
+                if ((event.target as Element).closest("a")) setMenuOpen(false);
+              }}
+            >
+              <Link to="/orders">我的订单</Link>
+              {user ? (
+                <>
+                  <Link to="/account">个人中心（{user.nickname}）</Link>
+                  <Link to="/account?tab=favorites">我的收藏</Link>
+                  <button type="button" disabled={signout.busy} onClick={handleSignOut}>
+                    退出登录
+                  </button>
+                </>
+              ) : (
+                <>
+                  <Link to="/login">登录</Link>
+                  <Link to="/register">注册账号</Link>
+                </>
+              )}
+              <Link to="/admin">
+                管理后台 <ArrowUpRight size={14} aria-hidden="true" />
+              </Link>
+            </nav>
+            <Feedback error={signout.error} />
+          </div>
+        </Modal>
+      )}
+
+      <main id="store-main" tabIndex={-1}>
+        <Outlet />
+      </main>
+
+      <footer className="lm-footer">
+        <div className="lm-container lm-footer-grid">
+          <div className="lm-footer-brand">
+            <Link to="/" className="lm-brand">
+              <BrandMark compact />
+              <span className="lm-brand-text">
+                落木 <small>LUOMU</small>
+              </span>
+            </Link>
+            <p>克制、耐用、适合每天使用的日常器物。</p>
+          </div>
+
+          <nav className="lm-footer-links" aria-label="页脚商品分类">
+            <Link to="/products">全部商品</Link>
+            {topCategories.map(({ id, name }) => (
+              <Link key={id} to={`/products?categoryId=${id}`}>
+                {name}
+              </Link>
+            ))}
+          </nav>
+
+          <nav className="lm-footer-links" aria-label="页脚服务链接">
+            <Link to="/cart">购物袋</Link>
+            <Link to="/orders">我的订单</Link>
+            <Link to="/account">个人中心</Link>
+            <Link to="/admin">
+              管理后台 <ArrowUpRight size={13} aria-hidden="true" />
+            </Link>
+          </nav>
+        </div>
+      </footer>
+    </div>
+  );
 }

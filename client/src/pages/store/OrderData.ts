@@ -28,6 +28,7 @@ export interface OrderItem {
 }
 
 export type MailType = "PAYMENT_RECEIPT" | "SHIPMENT_CONFIRM" | "DELIVERY_CONFIRM";
+
 export interface OrderMail {
   type: MailType;
   subject: string;
@@ -62,15 +63,15 @@ export interface OrderDetail extends OrderHeader {
   emails: OrderMail[];
 }
 
-export function paymentDeadline(order: OrderHeader) {
+export function paymentDeadline(order: OrderHeader): number {
   return order.status === "PENDING_PAYMENT" ? Date.parse(order.expiresAt) : 0;
 }
 
-export function orderAmountLabel(order: OrderHeader) {
+export function orderAmountLabel(order: OrderHeader): string {
   return order.paidAt ? "实付金额" : order.status === "CANCELLED" ? "订单金额" : "应付金额";
 }
 
-export function useOrderClock(deadline: number) {
+export function useOrderClock(deadline: number): number {
   const [, setTick] = useState(0);
   const now = Date.now();
   const running = deadline > now;
@@ -78,7 +79,7 @@ export function useOrderClock(deadline: number) {
     if (!running) return;
     let timer: number;
     function schedule(time: number) {
-      timer = window.setTimeout(tick, Math.max(0, Math.min(1000 - time % 1000, deadline - time)));
+      timer = window.setTimeout(tick, Math.max(0, Math.min(1000 - (time % 1000), deadline - time)));
     }
     function tick() {
       window.clearTimeout(timer);
@@ -96,12 +97,13 @@ export function useOrderClock(deadline: number) {
   return now;
 }
 
-// A read at zero can still precede the server's background cancellation sweep.
 export function useExpiryRefresh(expired: boolean, refresh: () => Promise<void>) {
   useEffect(() => {
     if (!expired) return;
     void refresh();
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 8000);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 8000);
     return () => window.clearInterval(timer);
   }, [expired, refresh]);
 }
@@ -119,17 +121,26 @@ export function useOrderResource<T>(path: string) {
     if (request.current && !force) return request.current.pending;
     request.current?.controller.abort();
     const controller = new AbortController();
-    setState((previous) => previous?.path === key ? { ...previous, loading: true } : { path: key, loading: true });
+    setState((previous) =>
+      previous?.path === key ? { ...previous, loading: true } : { path: key, loading: true },
+    );
     const pending = api<T>(key, { signal: controller.signal })
       .then((data) => {
         if (!controller.signal.aborted) setState({ path: key, data, loading: false });
       })
       .catch((error: unknown) => {
-        if (!controller.signal.aborted) setState((previous) => ({
-          path: key, data: previous?.path === key ? previous.data : undefined, error: message(error), loading: false,
-        }));
+        if (!controller.signal.aborted) {
+          setState((previous) => ({
+            path: key,
+            data: previous?.path === key ? previous.data : undefined,
+            error: message(error),
+            loading: false,
+          }));
+        }
       })
-      .finally(() => { if (request.current?.controller === controller) request.current = null; });
+      .finally(() => {
+        if (request.current?.controller === controller) request.current = null;
+      });
     request.current = { controller, pending };
     return pending;
   }, []);
@@ -139,14 +150,19 @@ export function useOrderResource<T>(path: string) {
     if (key === null) return;
     request.current?.controller.abort();
     request.current = null;
-    setState((previous) => previous?.path === key && previous.data !== undefined
-      ? { path: key, data: apply(previous.data), loading: false } : previous);
+    setState((previous) =>
+      previous?.path === key && previous.data !== undefined
+        ? { path: key, data: apply(previous.data), loading: false }
+        : previous,
+    );
   }, []);
 
   useEffect(() => {
     activePath.current = path;
     void refresh();
-    const revalidate = () => { if (!document.hidden) void refresh(); };
+    const revalidate = () => {
+      if (!document.hidden) void refresh();
+    };
     window.addEventListener("focus", revalidate);
     return () => {
       window.removeEventListener("focus", revalidate);
@@ -157,5 +173,11 @@ export function useOrderResource<T>(path: string) {
   }, [path, refresh]);
 
   const current = state?.path === path ? state : undefined;
-  return { data: current?.data, error: current?.error, loading: current?.loading ?? true, refresh, update };
+  return {
+    data: current?.data,
+    error: current?.error,
+    loading: current?.loading ?? true,
+    refresh,
+    update,
+  };
 }

@@ -1,41 +1,56 @@
 @font-face {
-  font-family: "DM Sans";
+  font-family: "Manrope";
   font-style: normal;
-  font-weight: 100 900;
+  font-weight: 200 800;
   font-display: swap;
-  src: url("/fonts/dm-sans-latin.woff2") format("woff2");
+  src: url("/fonts/manrope-latin.woff2") format("woff2");
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
+
 @font-face {
-  font-family: "DM Sans";
+  font-family: "Manrope";
   font-style: normal;
-  font-weight: 100 900;
+  font-weight: 200 800;
   font-display: swap;
-  src: url("/fonts/dm-sans-latin-ext.woff2") format("woff2");
+  src: url("/fonts/manrope-latin-ext.woff2") format("woff2");
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
+
 :root {
-  --lm-font: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
-  --lm-latin: "DM Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  /* Typography */
+  --lm-font: "Manrope", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --lm-latin: "Manrope", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
   --lm-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
-  --lm-bg: #fff;
+
+  /* Surfaces */
+  --lm-bg: #ffffff;
   --lm-page: #f7f7f8;
-  --lm-surface: #fff;
+  --lm-surface: #ffffff;
   --lm-soft: #f5f5f7;
-  --lm-soft-hover: #ececef;
+  --lm-soft-hover: #ebebee;
+  --lm-tile: #f4f3ef;
+
+  /* Text & Hairlines (all text tokens >= 4.5:1 against their ground) */
   --lm-ink: #18181b;
   --lm-ink-secondary: #3f3f46;
-  --lm-muted: #66666e;
-  --lm-placeholder: #6d6d76;
+  --lm-muted: #5c5c66;
+  --lm-placeholder: #686872;
   --lm-line: #e4e4e7;
+  --lm-line-subtle: #f0f0f2;
   --lm-line-strong: #d4d4d8;
+
+  /* Primary Controls */
   --lm-primary: #18181b;
   --lm-primary-hover: #27272a;
-  --lm-primary-ink: #fff;
+  --lm-primary-ink: #ffffff;
+
+  /* Retail Price & Voucher Accent */
   --lm-promo: #c23a2b;
   --lm-promo-hover: #a52f22;
   --lm-promo-soft: #fdf2f0;
-  --lm-promo-line: #f2c7c2;
+  --lm-promo-line: #e6b8b2;
+
+  /* Semantic Statuses */
   --lm-success: #15803d;
   --lm-success-soft: #ecfdf3;
   --lm-success-line: #bbf7d0;
@@ -46,28 +61,77 @@
   --lm-danger-soft: #fef2f2;
   --lm-danger-line: #fecaca;
   --lm-neutral-soft: #f4f4f5;
+
+  /* Geometry & Elevation */
+  --lm-radius-xs: 4px;
   --lm-radius-sm: 6px;
-  --lm-radius: 10px;
-  --lm-radius-lg: 14px;
+  --lm-radius: 8px;
+  --lm-radius-lg: 12px;
   --lm-radius-pill: 999px;
   --lm-shadow-sm: 0 1px 2px rgb(24 24 27 / 5%);
-  --lm-shadow-md: 0 8px 24px rgb(24 24 27 / 8%);
+  --lm-shadow-md: 0 10px 28px -6px rgb(24 24 27 / 10%), 0 2px 6px rgb(24 24 27 / 4%);
   --lm-shadow-drawer: -12px 0 36px rgb(24 24 27 / 12%);
+  --lm-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
   color-scheme: light;
   font-family: var(--lm-font);
   font-variant-numeric: tabular-nums;
   color: var(--lm-ink);
   background: var(--lm-bg);
+  scrollbar-color: var(--lm-line-strong) transparent;
 }
 
-*, *::before, *::after { box-sizing: border-box; }
-body { margin: 0; }
-button, input, select, textarea { font: inherit; color: inherit; }
-input, textarea { caret-color: var(--lm-ink); }
-::placeholder { color: var(--lm-placeholder); opacity: 1; }
-::selection { color: var(--lm-ink); background: var(--lm-promo-line); }
-:focus-visible { outline: 2px solid var(--lm-ink); outline-offset: 2px; }
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--lm-bg);
+  color: var(--lm-ink);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+input,
+textarea {
+  caret-color: var(--lm-ink);
+}
+
+::placeholder {
+  color: var(--lm-placeholder);
+  opacity: 1;
+}
+
+::selection {
+  color: var(--lm-ink);
+  background: #f5d3ce;
+}
+
+:focus-visible {
+  outline: 2px solid var(--lm-ink);
+  outline-offset: 2px;
+}
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

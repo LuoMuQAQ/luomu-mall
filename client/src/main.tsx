@@ -4,11 +4,14 @@ import { BrowserRouter, Route, Routes } from "react-router";
 import "./styles/tokens.css";
 
 const AdminApp = lazy(() => import("./pages/admin/AdminApp"));
-
 const StoreApp = lazy(() => import("./pages/store/StoreApp"));
 
 function Loading() {
-  return <p role="status" style={{ margin: "2rem auto", textAlign: "center" }}>正在打开落木…</p>;
+  return (
+    <div role="status" style={{ padding: "48px 16px", textAlign: "center", color: "var(--lm-muted)" }}>
+      正在打开落木…
+    </div>
+  );
 }
 
 const root = document.getElementById("root");
