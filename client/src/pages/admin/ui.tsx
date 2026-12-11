@@ -154,22 +154,29 @@ export function Feedback({ error, notice }: { error?: string; notice?: string })
   );
 }
 
+export type ColumnAlign = "left" | "right" | "center";
+
 export function DataTable({
   headers,
   body,
+  align,
   empty = "没有符合条件的记录。",
 }: {
   headers: string[];
   body: ReactNode[][];
+  /** Per-column alignment; numeric money / quantity / percent columns should be "right". */
+  align?: readonly ColumnAlign[];
   empty?: string;
 }) {
+  const alignClass = (key: number) =>
+    align?.[key] === "right" ? "adm-align-right" : align?.[key] === "center" ? "adm-align-center" : undefined;
   return (
     <div className="adm-table-wrap">
       <table>
         <thead>
           <tr>
             {headers.map((label, key) => (
-              <th scope="col" key={key}>
+              <th scope="col" key={key} className={alignClass(key)}>
                 {label}
               </th>
             ))}
@@ -180,7 +187,9 @@ export function DataTable({
             body.map((row, index) => (
               <tr key={index}>
                 {row.map((cell, key) => (
-                  <td key={key}>{cell}</td>
+                  <td key={key} className={alignClass(key)}>
+                    {cell}
+                  </td>
                 ))}
               </tr>
             ))

@@ -16,7 +16,28 @@ import {
   ResourceState,
   ReviewPhotos,
 } from "./StoreUI";
-import type { Page, ProductDetail, Review } from "./types";
+import type { Page, ProductDetail, Review, Sku } from "./types";
+
+const swatches: Record<string, string> = {
+  岩灰: "#6b6f76",
+  米白: "#efe6d4",
+  墨黑: "#232327",
+  白色: "#ffffff",
+  黑色: "#171717",
+  灰色: "#9a9da3",
+  蓝色: "#31597f",
+  绿色: "#4d7a52",
+  红色: "#a33b32",
+  棕色: "#7a5636",
+  粉色: "#e3a7b8",
+  黄色: "#d9b441",
+};
+
+/** 有可靠颜色对应时给出色样，避免凭空猜测未知的规格配色。 */
+function skuSwatch(sku: Sku): string | undefined {
+  const values = [...Object.values(sku.specs), sku.specSummary];
+  return values.map((value) => swatches[value.trim()]).find(Boolean);
+}
 
 interface ProductReviews extends Page<Review & { nickname: string }> {
   distribution: { rating: number; count: number }[];
@@ -111,7 +132,11 @@ function ProductView({ product }: { product: ProductDetail }) {
   const pictures = [
     ...new Set([product.coverUrl, ...(product.gallery ?? [])].filter((src): src is string => Boolean(src))),
   ];
-  const attributes = { ...product.attributes, ...sku?.specs };
+  const attributes = {
+    ...product.attributes,
+    ...sku?.specs,
+    ...(sku ? { "SKU 编码": sku.skuCode } : {}),
+  };
   const stockNote = sku
     ? sku.stock <= 10
       ? `仅剩 ${number(sku.stock)} 件`
@@ -171,10 +196,7 @@ function ProductView({ product }: { product: ProductDetail }) {
           {product.subtitle && <p className="lm-detail-sub">{product.subtitle}</p>}
 
           <div className="lm-detail-meta">
-            <span>
-              {product.brand && `${product.brand} · `}
-              {product.spuCode}
-            </span>
+            {product.brand && <span>{product.brand}</span>}
             <span>已售 {number(product.salesCount)}</span>
             {product.reviewCount > 0 ? (
               <a href="#product-reviews-title">
@@ -242,24 +264,34 @@ function ProductView({ product }: { product: ProductDetail }) {
           </div>
 
           <fieldset className="lm-sku-group">
-            <legend>选择规格</legend>
+            <legend>
+              选择规格{sku ? <span className="lm-sku-selected">：已选 {sku.specSummary}</span> : "：暂无可选规格"}
+            </legend>
             <div className="lm-actions">
-              {product.skus.map((option) => (
-                <button
-                  type="button"
-                  key={option.id}
-                  className="lm-sku-btn"
-                  disabled={option.stock <= 0 || action.busy}
-                  aria-pressed={sku?.id === option.id}
-                  onClick={() => {
-                    setSkuId(option.id);
-                    setQuantity(1);
-                  }}
-                >
-                  {option.specSummary}
-                  {option.stock <= 0 && " · 售罄"}
-                </button>
-              ))}
+              {product.skus.map((option) => {
+                const selected = sku?.id === option.id;
+                const swatch = skuSwatch(option);
+                return (
+                  <button
+                    type="button"
+                    key={option.id}
+                    className={option.stock <= 0 ? "lm-sku-btn is-soldout" : "lm-sku-btn"}
+                    disabled={option.stock <= 0 || action.busy}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setSkuId(option.id);
+                      setQuantity(1);
+                    }}
+                  >
+                    {selected && <Check size={14} aria-hidden="true" />}
+                    {swatch && (
+                      <span className="lm-sku-swatch" style={{ backgroundColor: swatch }} aria-hidden="true" />
+                    )}
+                    <span>{option.specSummary}</span>
+                    {option.stock <= 0 && <span className="lm-sku-soldout">售罄</span>}
+                  </button>
+                );
+              })}
             </div>
           </fieldset>
 
@@ -273,7 +305,7 @@ function ProductView({ product }: { product: ProductDetail }) {
             />
             <span role="status" className={sku && sku.stock > 10 ? "lm-muted" : "lm-stock-warn"}>
               {stockNote}
-              {sku && ` · ${sku.skuCode}`}
+              {sku && quantity > 1 && ` · 合计 ${money(sku.priceCents * quantity)}`}
             </span>
           </div>
 
@@ -302,7 +334,7 @@ function ProductView({ product }: { product: ProductDetail }) {
           <dl className="lm-detail-assurances">
             <div>
               <dt>配送运费</dt>
-              <dd>全场免运费，下单即时锁定 30 分钟库存</dd>
+              <dd>全场免运费，下单后为你保留库存 30 分钟</dd>
             </div>
             <div>
               <dt>会员折扣</dt>
@@ -350,8 +382,14 @@ export function ProductDetailPage() {
         </Empty>
       ) : (
         <>
-          <ResourceState {...product} retry={product.reload} />
-          {product.data && <ProductView key={product.data.id} product={product.data} />}
+          <ResourceState
+            loading={product.loading || Boolean(product.data && product.data.id !== Number(id))}
+            error={product.error}
+            retry={product.reload}
+          />
+          {product.data && product.data.id === Number(id) && (
+            <ProductView key={product.data.id} product={product.data} />
+          )}
         </>
       )}
     </div>

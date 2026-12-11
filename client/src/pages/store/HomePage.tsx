@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { ArrowDown, ArrowRight, Check, Copy, Grid2X2, ShoppingBag } from "lucide-react";
+import { ArrowRight, Check, Copy, Grid2X2, ShoppingBag } from "lucide-react";
 import { Link, useNavigate } from "react-router";
 import { api, useAction, useResource } from "../../lib/api";
-import { money, number } from "../../lib/format";
+import { date, money, number } from "../../lib/format";
 import { categoryIcons, ProductsGrid, SectionHeading, useCopyCoupon } from "./ProductCard";
 import { useStore } from "./StoreContext";
-import { couponValue, Empty, Feedback, ResourceState } from "./StoreUI";
+import { couponValue, Empty, Feedback, ProductImage, ResourceState } from "./StoreUI";
 import type { Page, ProductDetail, ProductSummary } from "./types";
 
 type HomeSort = "sales" | "rating" | "price_asc" | "newest";
@@ -19,10 +19,13 @@ const homeSorts: { value: HomeSort; label: string }[] = [
 
 const commitments = [
   { title: "全场免运费", detail: "全站订单统一 ¥0 运费，无需凑单门槛。" },
-  { title: "30 分钟锁库", detail: "下单自动锁定库存，超时未付自动回滚。" },
+  { title: "下单后为你保留 30 分钟", detail: "提交订单后为你保留所选库存 30 分钟，逾期未付款订单会自动取消。" },
   { title: "白银会员 98 折", detail: "累计实付满 ¥500 升级，叠加券后享 98 折。" },
   { title: "黄金会员 95 折", detail: "累计实付满 ¥2,000 升级，全站长期享 95 折。" },
 ];
+
+/** 本期书桌主题按 SPU 编码组织，展示时只保留当前在售且有库存的商品。 */
+const deskCodes = ["LM-SPU-01", "LM-SPU-02", "LM-SPU-03", "LM-SPU-06"] as const;
 
 export function HomePage() {
   const {
@@ -38,60 +41,103 @@ export function HomePage() {
   const navigate = useNavigate();
   const [sort, setSort] = useState<HomeSort>("sales");
   const leadRes = useResource<Page<ProductSummary>>("/catalog/products?sort=sales&pageSize=1");
+  const lead = leadRes.data?.items[0];
+  const leadDetail = useResource<ProductDetail>(lead ? `/catalog/products/${lead.id}` : null);
   const shelf = useResource<Page<ProductSummary>>(`/catalog/products?sort=${sort}&pageSize=8`);
-  const discover = useResource<Page<ProductSummary>>("/catalog/products?sort=default&pageSize=16");
+  const catalog = useResource<Page<ProductSummary>>("/catalog/products?pageSize=100");
   const copy = useCopyCoupon();
   const quickAdd = useAction();
 
-  const lead = leadRes.data?.items[0];
+  const availableSkus = (leadDetail.data?.skus ?? []).filter((sku) => sku.stock > 0);
+  const singleSku = availableSkus.length === 1 ? availableSkus[0] : undefined;
+
   const topCategories = categories.filter(({ parentId }) => parentId === null);
+  const byCode = new Map((catalog.data?.items ?? []).map((item) => [item.spuCode, item]));
+  const deskItems = deskCodes
+    .map((code) => byCode.get(code))
+    .filter((item): item is ProductSummary => Boolean(item && item.totalStock > 0));
   const shelfIds = new Set(shelf.data?.items.map((item) => item.id) ?? []);
-  const moreItems = (discover.data?.items ?? []).filter((item) => !shelfIds.has(item.id)).slice(0, 8);
+  const deskIds = new Set(deskItems.map((item) => item.id));
+  const moreItems = (catalog.data?.items ?? [])
+    .filter((item) => !shelfIds.has(item.id) && !deskIds.has(item.id))
+    .slice(0, 8);
+  const officeCategory = topCategories.find(({ slug }) => slug === "tech-office");
 
   function handleQuickAdd() {
-    if (!lead) return;
+    if (!lead || !singleSku) return;
     if (!user) {
       navigate(loginHref);
       return;
     }
     void quickAdd.run(async () => {
-      const detail = await api<ProductDetail>(`/catalog/products/${lead.id}`);
-      const sku = detail.skus.find((option) => option.stock > 0);
-      if (!sku) throw new Error("该商品当前暂时售罄，请查看其他款式。");
       await api("/cart/items", {
         method: "POST",
-        json: { skuId: sku.id, quantity: 1 },
+        json: { skuId: singleSku.id, quantity: 1 },
       });
       await refreshCart();
-    }, `已将「${lead.title}」加入购物袋。`);
+    }, `已将「${lead.title}」（${singleSku.specSummary}，${money(singleSku.priceCents)}）加入购物袋。`);
   }
 
   return (
     <div className="lm-container lm-home">
-      <header className="lm-home-intro">
-        <h1>日常器物</h1>
-        <div className="lm-home-intro-meta">
-          <p>克制、耐用，适合每天使用。</p>
-          <a className="lm-section-more lm-home-offer-link" href="#home-offers">
-            热销与优惠 <ArrowDown size={15} aria-hidden="true" />
-          </a>
-        </div>
-        {topCategories.length > 0 && (
-          <nav className="lm-home-categories" aria-label="商品分类导航">
-            {topCategories.map(({ id, slug, name }) => {
-              const Icon = categoryIcons[slug] ?? Grid2X2;
-              const count = categoryCounts[id];
-              return (
-                <Link key={id} to={`/products?categoryId=${id}`}>
-                  <Icon size={17} strokeWidth={1.6} aria-hidden="true" />
-                  <span>{name}</span>
-                  {count !== undefined && <small>{number(count)} 件</small>}
+      <section className="lm-hero" aria-labelledby="home-hero-title">
+        <div className="lm-hero-copy">
+          <h1 id="home-hero-title">让书桌更利落</h1>
+          <p className="lm-hero-sub">键盘、支架、理线盒和台灯，凑齐一套顺手好用的桌面。</p>
+          {deskItems.length > 0 ? (
+            <div className="lm-hero-actions">
+              <Link className="lm-btn primary lm-hero-cta" to={`/products/${deskItems[0].id}`}>
+                选购书桌好物 <ArrowRight size={16} aria-hidden="true" />
+              </Link>
+              {officeCategory && (
+                <Link className="lm-hero-more" to={`/products?categoryId=${officeCategory.id}`}>
+                  先逛数码办公
                 </Link>
-              );
-            })}
-          </nav>
+              )}
+            </div>
+          ) : (
+            <p className="lm-muted">本期书桌主题暂无可售商品，可从下方分类开始逛。</p>
+          )}
+        </div>
+        {deskItems.length > 0 && (
+          <ul className="lm-hero-items" aria-label="本期书桌主题商品">
+            {deskItems.map((item) => (
+              <li key={item.id}>
+                <Link className="lm-hero-item" to={`/products/${item.id}`}>
+                  <span className="lm-hero-thumb">
+                    <ProductImage src={item.coverUrl} alt="" eager />
+                  </span>
+                  <span className="lm-hero-item-copy">
+                    <strong>{item.title}</strong>
+                    <small>{item.subtitle}</small>
+                  </span>
+                  <span className="lm-hero-item-price lm-price">
+                    {money(item.minPriceCents)}
+                    {item.maxPriceCents > item.minPriceCents && <small> 起</small>}
+                  </span>
+                  <ArrowRight size={16} className="lm-hero-item-arrow" aria-hidden="true" />
+                </Link>
+              </li>
+            ))}
+          </ul>
         )}
-      </header>
+      </section>
+
+      {topCategories.length > 0 && (
+        <nav className="lm-home-categories" aria-label="商品分类导航">
+          {topCategories.map(({ id, slug, name }) => {
+            const Icon = categoryIcons[slug] ?? Grid2X2;
+            const count = categoryCounts[id];
+            return (
+              <Link key={id} to={`/products?categoryId=${id}`}>
+                <Icon size={17} strokeWidth={1.6} aria-hidden="true" />
+                <span>{name}</span>
+                {count !== undefined && <small>{number(count)} 件</small>}
+              </Link>
+            );
+          })}
+        </nav>
+      )}
 
       <section className="lm-shelf-section" aria-labelledby="home-catalog-title">
         <div className="lm-shelf-head">
@@ -100,6 +146,9 @@ export function HomePage() {
             <Link className="lm-section-more" to={`/products?sort=${sort}`}>
               查看全部 <ArrowRight size={15} aria-hidden="true" />
             </Link>
+            {shelf.refreshing && (
+              <span className="lm-refresh-note" role="status">正在更新…</span>
+            )}
           </div>
           <label className="lm-sort-select">
             <span className="lm-filter-label">排序</span>
@@ -110,13 +159,15 @@ export function HomePage() {
             </select>
           </label>
         </div>
-        <ResourceState {...shelf} retry={shelf.reload} />
-        {shelf.data &&
-          (shelf.data.items.length > 0 ? (
-            <ProductsGrid products={shelf.data.items} eager />
-          ) : (
-            <Empty title="暂无在售商品" />
-          ))}
+        <div className="lm-shelf-region" aria-busy={shelf.refreshing || undefined}>
+          <ResourceState {...shelf} retry={shelf.reload} />
+          {shelf.data &&
+            (shelf.data.items.length > 0 ? (
+              <ProductsGrid products={shelf.data.items} eager />
+            ) : (
+              <Empty title="暂无在售商品" />
+            ))}
+        </div>
       </section>
 
       <section
@@ -131,7 +182,7 @@ export function HomePage() {
             {lead ? (
               <>
                 <div className="lm-offer-info">
-                  <h3>今日热销</h3>
+                  <h3>热销单品</h3>
                   <Link to={`/products/${lead.id}`} className="lm-offer-title">
                     {lead.title}
                   </Link>
@@ -139,20 +190,29 @@ export function HomePage() {
                     {money(lead.minPriceCents)}
                     {lead.maxPriceCents > lead.minPriceCents && <small> 起</small>}
                   </strong>
+                  {lead.subtitle && <span className="lm-offer-sub">{lead.subtitle}</span>}
                 </div>
-                <button
-                  type="button"
-                  className="lm-btn lm-offer-cta"
-                  disabled={authLoading || quickAdd.busy}
-                  onClick={handleQuickAdd}
-                >
-                  <ShoppingBag size={14} aria-hidden="true" />
-                  {quickAdd.busy ? "加入中…" : "加入购物袋"}
-                </button>
+                {singleSku ? (
+                  <button
+                    type="button"
+                    className="lm-btn lm-offer-cta"
+                    disabled={authLoading || quickAdd.busy}
+                    onClick={handleQuickAdd}
+                  >
+                    <ShoppingBag size={14} aria-hidden="true" />
+                    {quickAdd.busy
+                      ? "加入中…"
+                      : `加入购物袋 · ${singleSku.specSummary} · ${money(singleSku.priceCents)}`}
+                  </button>
+                ) : (
+                  <Link className="lm-btn lm-offer-cta" to={`/products/${lead.id}`}>
+                    选择规格后购买 <ArrowRight size={14} aria-hidden="true" />
+                  </Link>
+                )}
               </>
             ) : (
               <span className="lm-muted">
-                {leadRes.loading ? "正在加载今日推荐…" : "浏览落木全部在售日常器物"}
+                {leadRes.loading ? "正在加载热销单品…" : "浏览落木全部在售日常器物"}
               </span>
             )}
           </div>
@@ -168,7 +228,8 @@ export function HomePage() {
                   <li className="lm-voucher" key={coupon.code}>
                     <strong className="lm-voucher-val">{couponValue(coupon)}</strong>
                     <span className="lm-voucher-cond">
-                      {coupon.minOrderCents > 0 ? `满 ${Math.floor(coupon.minOrderCents / 100)}` : "无门槛"}
+                      {coupon.minOrderCents > 0 ? `满 ${money(coupon.minOrderCents)}` : "无门槛"} · 至{" "}
+                      {date(coupon.endsAt).slice(0, 10)}
                     </span>
                     <code className="lm-voucher-code">{coupon.code}</code>
                     <button
@@ -208,14 +269,15 @@ export function HomePage() {
         )}
       </section>
 
-      <section className="lm-home-band" aria-label="更多日常器物">
-        <SectionHeading title="更多日常器物" to="/products" />
-        <ResourceState {...discover} retry={discover.reload} />
-        {discover.data &&
+      <section className="lm-home-band" aria-label="其余在售商品">
+        <SectionHeading title="其余在售商品" to="/products" />
+        <p className="lm-section-note">上方主题与货架之外的在售商品，可直接进入目录继续筛选。</p>
+        <ResourceState {...catalog} retry={catalog.reload} />
+        {catalog.data &&
           (moreItems.length > 0 ? (
             <ProductsGrid products={moreItems} eager />
           ) : (
-            <Empty title="已展示全部在售商品" />
+            <Empty title="其余商品已在上方展示" />
           ))}
       </section>
 

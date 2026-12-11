@@ -7,16 +7,14 @@ import {
   Eye,
   Package,
   ShoppingBag,
+  TriangleAlert,
   Users,
 } from "lucide-react";
 import {
   Bar,
   CartesianGrid,
-  Cell,
   ComposedChart,
   Line,
-  Pie,
-  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -104,15 +102,23 @@ function daysAgo(days: number) {
 export default function DashboardPage() {
   const [preset, setPreset] = useState<"7d" | "30d" | "custom">("30d");
   const [range, setRange] = useState(() => daysAgo(29));
+  const [trendMetric, setTrendMetric] = useState<"gmv" | "orders">("gmv");
   const params = query(range);
   const report = useResource<Report>("/admin/analytics" + params);
   const data = report.data;
-  const categorySales = data?.categories.filter((item) => item.gmvCents > 0) ?? [];
+  const categorySales = [...(data?.categories.filter((item) => item.gmvCents > 0) ?? [])].sort(
+    (a, b) => b.gmvCents - a.gmvCents,
+  );
+  const lowStockThreshold = data?.lowStock[0]?.threshold;
 
-  const metrics = data
+  const primaryMetrics = data
     ? [
         { name: "成交总额", value: money(data.overview.gmvCents), Icon: CircleDollarSign },
-        { name: "已支付订单", value: number(data.overview.paidOrders), Icon: ShoppingBag },
+        { name: "已支付订单", value: `${number(data.overview.paidOrders)} 笔`, Icon: ShoppingBag },
+      ]
+    : [];
+  const secondaryMetrics = data
+    ? [
         { name: "平均客单价", value: money(data.overview.averageOrderCents), Icon: Package },
         { name: "商品浏览", value: number(data.overview.productViews), Icon: Eye },
         { name: "新增顾客", value: number(data.overview.newCustomers), Icon: Users },
@@ -174,32 +180,80 @@ export default function DashboardPage() {
       <Progress {...report} retry={report.reload}>
         {data && (
           <>
-            <section className="adm-surface adm-kpi-band" aria-label="核心经营指标">
-              {metrics.map(({ name, value, Icon }) => (
-                <div key={name} className="adm-kpi">
-                  <div className="adm-kpi-top">
-                    <span>{name}</span>
-                    <Icon size={15} strokeWidth={1.8} aria-hidden="true" />
+            <section className="adm-surface adm-kpi-band" aria-label="经营表现">
+              <div className="adm-kpi-primary">
+                {primaryMetrics.map(({ name, value, Icon }) => (
+                  <div key={name} className="adm-kpi">
+                    <div className="adm-kpi-top">
+                      <span>{name}</span>
+                      <Icon size={16} strokeWidth={1.8} aria-hidden="true" />
+                    </div>
+                    <strong>{value}</strong>
                   </div>
-                  <strong>{value}</strong>
-                </div>
-              ))}
+                ))}
+              </div>
+              <div className="adm-kpi-secondary">
+                {secondaryMetrics.map(({ name, value, Icon }) => (
+                  <div key={name} className="adm-kpi">
+                    <div className="adm-kpi-top">
+                      <span>{name}</span>
+                      <Icon size={15} strokeWidth={1.8} aria-hidden="true" />
+                    </div>
+                    <strong>{value}</strong>
+                  </div>
+                ))}
+              </div>
             </section>
 
-            <div className="adm-dash-grid">
+            <section
+              className={
+                data.lowStockCount > 0 ? "adm-surface adm-todo is-alert" : "adm-surface adm-todo is-ok"
+              }
+              aria-label="待处理事项"
+            >
+              <TriangleAlert size={18} aria-hidden="true" className="adm-todo-icon" />
+              <div className="adm-todo-copy">
+                <h2>待处理事项 · 低库存</h2>
+                <p>
+                  {data.lowStockCount > 0
+                    ? `${number(data.lowStockCount)} 个在售规格库存低于阈值${
+                        lowStockThreshold !== undefined ? `（≤ ${number(lowStockThreshold)} 件）` : ""
+                      }，建议优先补货。`
+                    : "暂无低库存规格，在售库存状态正常。"}
+                </p>
+              </div>
+              <Link className="adm-btn" to="/admin/products">
+                处理低库存 <ArrowRight size={14} aria-hidden="true" />
+              </Link>
+            </section>
+
+            <div className="adm-dash-main">
               <section className="adm-surface adm-panel">
                 <header className="adm-panel-head">
                   <div>
                     <h2>成交趋势</h2>
-                    <p>按实际付款日期汇总</p>
+                    <p>
+                      {trendMetric === "gmv" ? "成交额（元）· " : "订单量（笔）· "}
+                      按实际付款日期汇总
+                    </p>
                   </div>
-                  <div className="adm-chart-key">
-                    <span>
-                      <i className="key-line" /> 成交额
-                    </span>
-                    <span>
-                      <i className="key-bar" /> 订单量
-                    </span>
+                  <div className="adm-chart-toggle" role="group" aria-label="趋势指标">
+                    <button
+                      type="button"
+                      className="adm-btn compact adm-chart-metric"
+                      aria-pressed={trendMetric === "gmv"}
+                      onClick={() => setTrendMetric("gmv")}
+                    >
+                      成交额
+                    </button>
+                    <button
+                      type="button"
+                      className="adm-btn compact adm-chart-metric"
+                      aria-pressed={trendMetric === "orders"}
+                      onClick={() => setTrendMetric("orders")}
+                    >
+                      订单量
+                    </button>
                   </div>
                 </header>
                 <div className="adm-trend-box">
@@ -217,23 +271,26 @@ export default function DashboardPage() {
                         tickLine={false}
                         axisLine={false}
                       />
-                      <YAxis
-                        yAxisId="money"
-                        tick={axisStyle}
-                        axisLine={false}
-                        tickLine={false}
-                        width={48}
-                        tickFormatter={smallMoney}
-                      />
-                      <YAxis
-                        yAxisId="orders"
-                        orientation="right"
-                        tick={axisStyle}
-                        axisLine={false}
-                        tickLine={false}
-                        width={28}
-                        allowDecimals={false}
-                      />
+                      {trendMetric === "gmv" ? (
+                        <YAxis
+                          yAxisId="money"
+                          tick={axisStyle}
+                          axisLine={false}
+                          tickLine={false}
+                          width={56}
+                          tickFormatter={(value: number) => `¥${smallMoney(value)}`}
+                        />
+                      ) : (
+                        <YAxis
+                          yAxisId="orders"
+                          tick={axisStyle}
+                          axisLine={false}
+                          tickLine={false}
+                          width={36}
+                          allowDecimals={false}
+                          tickFormatter={(value: number) => number(value)}
+                        />
+                      )}
                       <Tooltip
                         contentStyle={tooltipStyle}
                         labelStyle={tooltipLabel}
@@ -247,99 +304,102 @@ export default function DashboardPage() {
                             : [number(Number(value)), label]
                         }
                       />
-                      <Bar
-                        name="订单量"
-                        dataKey="paidOrders"
-                        yAxisId="orders"
-                        fill="#d4d4d8"
-                        radius={[3, 3, 0, 0]}
-                        maxBarSize={28}
-                        isAnimationActive={false}
-                      />
-                      <Line
-                        name="成交额"
-                        type="monotone"
-                        dataKey="gmvCents"
-                        yAxisId="money"
-                        stroke="#18181b"
-                        strokeWidth={2.2}
-                        dot={false}
-                        activeDot={{ r: 4, fill: "#c23a2b" }}
-                        isAnimationActive={false}
-                      />
+                      {trendMetric === "orders" ? (
+                        <Bar
+                          name="订单量"
+                          dataKey="paidOrders"
+                          yAxisId="orders"
+                          fill="#3f3f46"
+                          radius={[3, 3, 0, 0]}
+                          maxBarSize={32}
+                          isAnimationActive={false}
+                        />
+                      ) : (
+                        <Line
+                          name="成交额"
+                          type="monotone"
+                          dataKey="gmvCents"
+                          yAxisId="money"
+                          stroke="#18181b"
+                          strokeWidth={2.2}
+                          dot={false}
+                          activeDot={{ r: 4, fill: "#c23a2b" }}
+                          isAnimationActive={false}
+                        />
+                      )}
                     </ComposedChart>
                   </ResponsiveContainer>
                 </div>
               </section>
 
-              <section className="adm-surface adm-panel adm-donut-panel">
-                <header className="adm-panel-head">
-                  <div>
-                    <h2>品类贡献</h2>
-                    <p>按实付成交额占比</p>
-                  </div>
-                </header>
-                {data.overview.gmvCents > 0 ? (
-                  <>
-                    <div className="adm-donut">
-                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                        <PieChart>
-                          <Pie
-                            data={categorySales}
-                            dataKey="gmvCents"
-                            nameKey="name"
-                            outerRadius="92%"
-                            innerRadius="72%"
-                            stroke="#ffffff"
-                            strokeWidth={2}
-                            isAnimationActive={false}
-                          >
-                            {categorySales.map((item, index) => (
-                              <Cell
-                                key={item.name}
-                                fill={donutPalette[index % donutPalette.length]}
-                              />
-                            ))}
-                          </Pie>
-                          <Tooltip
-                            contentStyle={tooltipStyle}
-                            labelStyle={tooltipLabel}
-                            itemStyle={tooltipItem}
-                            wrapperStyle={{ outline: "none" }}
-                            formatter={(value) => money(Number(value))}
-                          />
-                        </PieChart>
-                      </ResponsiveContainer>
-                      <div className="adm-donut-center">
-                        <strong>{number(categorySales.length)}</strong>
-                        <span>成交品类</span>
-                      </div>
+              <div className="adm-dash-side">
+                <section className="adm-surface adm-panel">
+                  <header className="adm-panel-head">
+                    <div>
+                      <h2>品类贡献</h2>
+                      <p>按实付成交额降序 · 占比与成交额</p>
                     </div>
-                    <ul className="adm-cat-legend">
+                  </header>
+                  {data.overview.gmvCents > 0 && categorySales.length > 0 ? (
+                    <ul className="adm-cat-bars">
                       {categorySales.map((item, index) => (
                         <li key={item.name}>
-                          <span>
-                            <svg width="8" height="8" aria-hidden="true">
-                              <rect
-                                width="8"
-                                height="8"
-                                rx="2"
-                                fill={donutPalette[index % donutPalette.length]}
-                              />
-                            </svg>
-                            {item.name}
+                          <span className="adm-cat-name">{item.name}</span>
+                          <span className="adm-cat-track" aria-hidden="true">
+                            <span
+                              className="adm-cat-fill"
+                              style={{
+                                width: `${Math.max(0, Math.min(100, item.sharePct))}%`,
+                                backgroundColor: donutPalette[index % donutPalette.length],
+                              }}
+                            />
                           </span>
-                          <strong>{number(item.sharePct)}%</strong>
+                          <strong className="adm-cat-value">
+                            {number(item.sharePct)}% · {money(item.gmvCents)}
+                          </strong>
                         </li>
                       ))}
                     </ul>
-                  </>
-                ) : (
-                  <div className="adm-empty-box">该时段暂无成交记录。</div>
-                )}
-              </section>
+                  ) : (
+                    <div className="adm-empty-box">该时段暂无成交记录。</div>
+                  )}
+                </section>
 
-              <section className="adm-surface adm-panel">
+                <section className="adm-surface adm-panel adm-stock-panel">
+                  <header className="adm-panel-head">
+                    <div>
+                      <h2>低库存预警</h2>
+                      <p>{number(data.lowStockCount)} 个在售规格低于阈值</p>
+                    </div>
+                    <Link className="adm-text-btn" to="/admin/products">
+                      处理 <ArrowRight size={14} aria-hidden="true" />
+                    </Link>
+                  </header>
+                  {data.lowStock.length > 0 ? (
+                    <ul className="adm-stock-list">
+                      {data.lowStock.slice(0, 5).map((item) => (
+                        <li key={item.id}>
+                          <Link className="adm-item-cell" to={`/admin/products?edit=${item.productId}`}>
+                            <Thumbnail src={item.coverUrl} />
+                            <span>
+                              <strong>{item.title}</strong>
+                              <small>
+                                {item.specSummary} · {item.skuCode}
+                              </small>
+                            </span>
+                          </Link>
+                          <span className="adm-stock-pill">{number(item.stock)} 件</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <div className="adm-empty-box">当前没有低库存规格。</div>
+                  )}
+                </section>
+              </div>
+            </div>
+
+              <section className="adm-surface adm-panel adm-sales-panel">
                 <header className="adm-panel-head">
                   <div>
                     <h2>销售排行 Top 10</h2>
@@ -351,6 +411,7 @@ export default function DashboardPage() {
                 </header>
                 <DataTable
                   headers={["商品", "销量", "成交额", "估算毛利", "转化率"]}
+                  align={["left", "right", "right", "right", "right"]}
                   body={data.products.map((item) => [
                     item.activeRecord ? (
                       <Link className="adm-item-cell" to={`/admin/products?edit=${item.productId}`}>
@@ -376,37 +437,6 @@ export default function DashboardPage() {
                   ])}
                 />
               </section>
-
-              <section className="adm-surface adm-panel adm-stock-panel">
-                <header className="adm-panel-head">
-                  <div>
-                    <h2>低库存预警</h2>
-                    <p>{number(data.lowStockCount)} 个在售规格低于阈值</p>
-                  </div>
-                  <Package size={18} className="adm-muted-icon" aria-hidden="true" />
-                </header>
-                {data.lowStock.length > 0 ? (
-                  <ul className="adm-stock-list">
-                    {data.lowStock.map((item) => (
-                      <li key={item.id}>
-                        <Link className="adm-item-cell" to={`/admin/products?edit=${item.productId}`}>
-                          <Thumbnail src={item.coverUrl} />
-                          <span>
-                            <strong>{item.title}</strong>
-                            <small>
-                              {item.specSummary} · {item.skuCode}
-                            </small>
-                          </span>
-                        </Link>
-                        <span className="adm-stock-pill">{number(item.stock)} 件</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <div className="adm-empty-box">当前没有低库存规格。</div>
-                )}
-              </section>
-            </div>
           </>
         )}
       </Progress>

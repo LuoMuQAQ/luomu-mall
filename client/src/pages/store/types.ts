@@ -95,6 +95,8 @@ export interface Product {
 export interface ProductSummary extends Product {
   minPriceCents: number;
   maxPriceCents: number;
+  /** Sum of stock across active SKUs; 0 means every spec is sold out. */
+  totalStock: number;
 }
 
 export interface Sku {

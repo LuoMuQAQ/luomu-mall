@@ -42,14 +42,16 @@ function PriceForm({
   apply: (min: string, max: string) => void;
 }) {
   const [error, setError] = useState("");
+  const [low, setLow] = useState(min);
+  const [high, setHigh] = useState(max);
+  const dirty = low.trim() !== min || high.trim() !== max;
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const entries = new FormData(event.currentTarget);
-    const low = String(entries.get("min")).trim();
-    const high = String(entries.get("max")).trim();
-    const problem = validateRange(readCents(low), readCents(high));
+    const nextLow = low.trim();
+    const nextHigh = high.trim();
+    const problem = validateRange(readCents(nextLow), readCents(nextHigh));
     setError(problem);
-    if (!problem) apply(low, high);
+    if (!problem) apply(nextLow, nextHigh);
   }
   return (
     <form onSubmit={submit} className="lm-price-form">
@@ -60,7 +62,11 @@ function PriceForm({
         aria-label="最低价（元）"
         placeholder="最低价"
         maxLength={18}
-        defaultValue={min}
+        value={low}
+        onChange={(event) => {
+          setLow(event.target.value);
+          setError("");
+        }}
       />
       <span aria-hidden="true">–</span>
       <input
@@ -69,11 +75,16 @@ function PriceForm({
         aria-label="最高价（元）"
         placeholder="最高价"
         maxLength={18}
-        defaultValue={max}
+        value={high}
+        onChange={(event) => {
+          setHigh(event.target.value);
+          setError("");
+        }}
       />
-      <button type="submit" className="lm-btn compact">
+      <button type="submit" className="lm-btn compact" data-dirty={dirty ? "true" : undefined}>
         筛选
       </button>
+      {dirty && !error && <span className="lm-price-dirty">输入尚未生效，点「筛选」应用</span>}
       <Feedback error={error} />
     </form>
   );
@@ -126,6 +137,25 @@ export function ProductsPage() {
     });
   }
 
+  const priceApplied = !priceError && (min !== "" || max !== "");
+  const appliedCount =
+    (keyword ? 1 : 0) + (categoryId !== undefined ? 1 : 0) + (priceApplied ? 1 : 0);
+  const priceLabel = priceApplied
+    ? min && max
+      ? `¥${min} – ¥${max}`
+      : min
+        ? `¥${min} 起`
+        : `¥${max} 以内`
+    : "";
+  function clearAll() {
+    update({ keyword: undefined, categoryId: undefined, minPrice: undefined, maxPrice: undefined });
+  }
+  function clearCategory() {
+    // Removing a subcategory falls back to its parent; removing a top category clears to 全部.
+    if (activeCategory?.parentId) update({ categoryId: String(activeCategory.parentId) });
+    else update({ categoryId: undefined });
+  }
+
   return (
     <div className="lm-container lm-page lm-catalog">
       <nav className="lm-breadcrumb" aria-label="面包屑导航">
@@ -136,8 +166,11 @@ export function ProductsPage() {
 
       <header className="lm-page-head">
         <h1>{activeCategory?.name ?? "全部商品"}</h1>
-        {products.data && (
-          <span className="lm-result-count">共 {number(products.data.total)} 件商品</span>
+        {products.data && !priceError && (
+          <span className="lm-result-count" role="status">
+            共 {number(products.data.total)} 件商品
+            {products.refreshing && <span className="lm-refresh-note">正在更新…</span>}
+          </span>
         )}
       </header>
 
@@ -216,35 +249,96 @@ export function ProductsPage() {
 
         <Feedback error={priceError} />
 
-        {keyword && (
-          <div className="lm-filter-row">
-            <span className="lm-filter-label">关键词</span>
-            <button
-              type="button"
-              className="lm-pill lm-keyword-pill"
-              aria-label={`清除关键词 ${keyword}`}
-              onClick={() => update({ keyword: undefined })}
-            >
-              <span>{keyword}</span>
-              <X size={14} aria-hidden="true" />
-            </button>
+        {appliedCount > 0 && (
+          <div className="lm-applied-filters" aria-label="已用筛选">
+            <span className="lm-filter-label">已用筛选</span>
+            {keyword && (
+              <button
+                type="button"
+                className="lm-pill lm-applied-pill"
+                aria-label={`清除关键词 ${keyword}`}
+                onClick={() => update({ keyword: undefined })}
+              >
+                <span>搜索「{keyword}」</span>
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
+            {categoryId !== undefined && activeCategory && (
+              <button
+                type="button"
+                className="lm-pill lm-applied-pill"
+                aria-label={`清除分类 ${activeCategory.name}`}
+                onClick={clearCategory}
+              >
+                <span>{activeCategory.name}</span>
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
+            {priceApplied && (
+              <button
+                type="button"
+                className="lm-pill lm-applied-pill"
+                aria-label={`清除价格条件 ${priceLabel}`}
+                onClick={() => update({ minPrice: undefined, maxPrice: undefined })}
+              >
+                <span>{priceLabel}</span>
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
+            {appliedCount > 1 && (
+              <button type="button" className="lm-text-btn lm-clear-all" onClick={clearAll}>
+                清除全部
+              </button>
+            )}
           </div>
         )}
       </section>
 
-      <ResourceState {...products} retry={products.reload} />
-      {products.data?.items.length ? (
-        <ProductsGrid products={products.data.items} />
-      ) : (
-        (products.data || priceError) && (
-          <Empty title="未找到匹配商品">
-            <p>尝试放宽价格区间或更换搜索关键词。</p>
-            <Link className="lm-btn primary" to="/products">
-              重置全部筛选
-            </Link>
+      <div className="lm-results-region" aria-busy={products.refreshing || undefined}>
+        <ResourceState {...products} retry={products.reload} />
+        {priceError ? (
+          <Empty title="价格条件有误">
+            <p>{priceError}已输入的价格不会生效，请修正后重新筛选，或清除价格条件。</p>
+            <button
+              type="button"
+              className="lm-btn primary"
+              onClick={() => update({ minPrice: undefined, maxPrice: undefined })}
+            >
+              清除价格条件
+            </button>
           </Empty>
-        )
-      )}
+        ) : products.data?.items.length ? (
+          <ProductsGrid products={products.data.items} />
+        ) : (
+          products.data && (
+            <Empty title="未找到匹配商品">
+              <p>当前条件没有匹配的商品，可以放宽价格、清除某个条件，或换个关键词重新搜索。</p>
+              <div className="lm-actions">
+                {keyword && (
+                  <button type="button" className="lm-btn" onClick={() => update({ keyword: undefined })}>
+                    清除关键词
+                  </button>
+                )}
+                {priceApplied && (
+                  <button
+                    type="button"
+                    className="lm-btn"
+                    onClick={() => update({ minPrice: undefined, maxPrice: undefined })}
+                  >
+                    放宽价格
+                  </button>
+                )}
+                <button type="button" className="lm-btn primary" onClick={clearAll}>
+                  清除全部筛选
+                </button>
+                <Link className="lm-text-btn" to="/products">
+                  重新搜索全部商品
+                </Link>
+              </div>
+            </Empty>
+          )
+        )}
+      </div>
 
       {products.data && (
         <Pagination

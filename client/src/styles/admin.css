@@ -6,13 +6,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.admin-root h1,
-.admin-root h2,
-.admin-root h3,
-.admin-root p,
-.admin-root ul,
-.admin-root dl,
-.admin-root dd {
+/* Zero-specificity reset: only beats UA defaults, never component margins. */
+.admin-root :where(h1, h2, h3, p, ul, dl, dd) {
   margin: 0;
 }
 
@@ -521,9 +516,67 @@
 }
 
 .adm-kpi-band {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
   margin-bottom: 16px;
+}
+
+.adm-kpi-primary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.adm-kpi-primary strong {
+  font-size: 30px;
+}
+
+.adm-kpi-secondary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid var(--lm-line);
+}
+
+.adm-kpi-secondary strong {
+  font-size: 20px;
+}
+
+.adm-todo {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 18px;
+  margin-bottom: 16px;
+}
+
+.adm-todo.is-alert {
+  background: var(--lm-warning-soft);
+  border-color: var(--lm-warning-line);
+}
+
+.adm-todo.is-alert .adm-todo-icon {
+  color: var(--lm-warning);
+}
+
+.adm-todo.is-ok .adm-todo-icon {
+  color: var(--lm-success);
+}
+
+.adm-todo-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.adm-todo-copy h2 {
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.adm-todo-copy p {
+  color: var(--lm-ink-secondary);
+  font-size: 13px;
+}
+
+.adm-todo .adm-btn {
+  flex: none;
+  margin-left: auto;
 }
 
 .adm-kpi {
@@ -558,6 +611,83 @@
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
   gap: 16px;
+}
+
+.adm-dash-main {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
+  align-items: start;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.adm-dash-side {
+  display: grid;
+  gap: 16px;
+}
+
+.adm-chart-toggle {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+}
+
+.adm-chart-metric[aria-pressed="true"] {
+  background: var(--lm-primary);
+  border-color: var(--lm-primary);
+  color: var(--lm-primary-ink);
+}
+
+.adm-cat-bars {
+  display: grid;
+  gap: 12px;
+  padding: 4px 18px 16px;
+  list-style: none;
+}
+
+.adm-cat-bars li {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.adm-cat-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--lm-ink-secondary);
+  font-weight: 500;
+}
+
+.adm-cat-track {
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--lm-radius-pill);
+  background: var(--lm-line-subtle);
+}
+
+.adm-cat-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--lm-radius-pill);
+}
+
+.adm-cat-value {
+  white-space: nowrap;
+  text-align: right;
+  font-weight: 650;
+}
+
+.admin-root th.adm-align-right,
+.admin-root td.adm-align-right {
+  text-align: right;
+}
+
+.admin-root th.adm-align-center,
+.admin-root td.adm-align-center {
+  text-align: center;
 }
 
 .adm-panel-head {
@@ -1225,16 +1355,17 @@
 }
 
 @media (max-width: 960px) {
-  .adm-kpi-band {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .adm-kpi-secondary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .adm-kpi:nth-child(4) {
+  .adm-kpi-secondary .adm-kpi:nth-child(3) {
     border-left: 0;
   }
-  .adm-kpi:nth-child(n + 4) {
+  .adm-kpi-secondary .adm-kpi:nth-child(n + 3) {
     border-top: 1px solid var(--lm-line);
   }
-  .adm-dash-grid {
+  .adm-dash-grid,
+  .adm-dash-main {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -1279,16 +1410,21 @@
 }
 
 @media (max-width: 440px) {
-  .adm-kpi-band {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .adm-kpi-primary {
+    grid-template-columns: minmax(0, 1fr);
   }
-  .adm-kpi:nth-child(odd) {
+  .adm-kpi-primary .adm-kpi + .adm-kpi {
+    border-top: 1px solid var(--lm-line);
     border-left: 0;
   }
-  .adm-kpi:nth-child(even) {
-    border-left: 1px solid var(--lm-line);
+  .adm-kpi-primary strong {
+    font-size: 24px;
   }
-  .adm-kpi:nth-child(n + 3) {
-    border-top: 1px solid var(--lm-line);
+  .adm-todo {
+    flex-wrap: wrap;
+  }
+  .adm-cat-bars li {
+    grid-template-columns: 60px minmax(0, 1fr) auto;
+    gap: 8px;
   }
 }

@@ -103,6 +103,7 @@ export function CustomersPage() {
             <>
               <DataTable
                 headers={["顾客", "会员等级", "累计消费", "订单数", "状态", "最近登录", "操作"]}
+                align={["left", "left", "right", "right", "left", "left", "left"]}
                 body={list.data.items.map((item) => [
                   <button
                     type="button"
@@ -200,6 +201,7 @@ export function CustomersPage() {
                   <h3>最近订单</h3>
                   <DataTable
                     headers={["订单编号", "状态", "实付金额", "时间"]}
+                    align={["left", "left", "right", "left"]}
                     body={detail.data.orders.map((item) => [
                       <Link to={`/admin/orders?order=${item.orderNo}`}>{item.orderNo}</Link>,
                       <Badge value={item.status} />,
@@ -332,6 +334,7 @@ export function LogsPage() {
                     ? ["时间", "行为", "访问者", "商品", "搜索词"]
                     : ["时间", "行为", "顾客", "商品", "订单编号", "金额"]
                 }
+                align={browse ? undefined : ["left", "left", "left", "left", "left", "right"]}
                 body={list.data.items.map((item) => [
                   date(item.createdAt),
                   activityLabels[item.action] ?? item.action,

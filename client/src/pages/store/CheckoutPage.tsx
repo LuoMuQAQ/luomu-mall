@@ -51,6 +51,7 @@ function CheckoutContents({ requested }: { requested?: number[] }) {
   const addresses = useResource<Address[]>("/addresses");
   const [addressChoice, setAddressChoice] = useState<number>();
   const [addingAddress, setAddingAddress] = useState(false);
+  const [showBreakdown, setShowBreakdown] = useState(false);
   const [code, setCode] = useState("");
   const [draft, setDraft] = useState("");
   const [remark, setRemark] = useState("");
@@ -276,20 +277,19 @@ function CheckoutContents({ requested }: { requested?: number[] }) {
                       onClick={() => applyCode(applying ? "" : coupon.code)}
                     >
                       <strong>{couponValue(coupon)}</strong>
-                      <span>{coupon.title}</span>
                       <small>
-                        {coupon.minOrderCents ? `满 ${money(coupon.minOrderCents)} 可用` : "无金额门槛"}
+                        {coupon.minOrderCents ? `满 ${money(coupon.minOrderCents)}` : "无金额门槛"} · 有效至{" "}
+                        {date(coupon.endsAt).slice(0, 10)}
                       </small>
                       <small className="lm-coupon-state">
                         {applying
                           ? "已选用 · 点击取消"
                           : eligible
-                            ? "已达门槛 · 点击选用"
+                            ? "可用 · 点击选用"
                             : subtotal === undefined
                               ? "试算后核对门槛"
-                              : "未达到使用门槛"}
+                              : `还差 ${money(coupon.minOrderCents - subtotal)}`}
                       </small>
-                      <small>有效至 {date(coupon.endsAt)}</small>
                     </button>
                   </li>
                 );
@@ -333,20 +333,23 @@ function CheckoutContents({ requested }: { requested?: number[] }) {
             )}
           </form>
 
-          <label className="lm-field lm-remark-field">
-            <span>
-              买家备注 <small className="lm-muted">选填</small>
-            </span>
-            <textarea
-              value={remark}
-              onChange={(event) => setRemark(event.target.value)}
-              maxLength={500}
-              rows={3}
-              placeholder="如有配送或商品说明，可在此填写"
-              disabled={placing}
-            />
-            <small className="lm-char-count">{number(remark.length)} / 500 字</small>
-          </label>
+          <details className="lm-remark-details">
+            <summary>
+              买家备注 <small className="lm-muted">选填{remark && ` · 已填写 ${number(remark.length)} 字`}</small>
+            </summary>
+            <label className="lm-field lm-remark-field">
+              <span className="lm-sr-only">买家备注（选填，最多 500 字）</span>
+              <textarea
+                value={remark}
+                onChange={(event) => setRemark(event.target.value)}
+                maxLength={500}
+                rows={3}
+                placeholder="如有配送或商品说明，可在此填写"
+                disabled={placing}
+              />
+              <small className="lm-char-count">{number(remark.length)} / 500 字</small>
+            </label>
+          </details>
         </section>
 
         <section className="lm-checkout-sec" aria-labelledby="checkout-products-heading" aria-busy={waiting}>
@@ -439,7 +442,7 @@ function CheckoutContents({ requested }: { requested?: number[] }) {
         )}
 
         <button
-          className="lm-btn primary lm-btn-full"
+          className="lm-btn primary lm-btn-full lm-summary-submit"
           type="button"
           disabled={!ready}
           onClick={() => void submit()}
@@ -457,6 +460,76 @@ function CheckoutContents({ requested }: { requested?: number[] }) {
           </p>
         )}
       </aside>
+
+      <div className="lm-checkout-sticky" aria-label="结算金额与提交">
+        {showBreakdown && (
+          <div className="lm-sticky-panel">
+            <dl className="lm-cost-list">
+              <div>
+                <dt>商品小计</dt>
+                <dd>{preview ? money(preview.subtotalCents) : "—"}</dd>
+              </div>
+              <div>
+                <dt>优惠券减免</dt>
+                <dd>{preview ? money(-preview.couponDiscountCents || 0) : "—"}</dd>
+              </div>
+              <div>
+                <dt>
+                  会员折扣{" "}
+                  {preview && (
+                    <small>
+                      {memberTier[preview.memberTier]} · {memberDiscount[preview.memberTier]}
+                    </small>
+                  )}
+                </dt>
+                <dd>{preview ? money(-preview.memberDiscountCents || 0) : "—"}</dd>
+              </div>
+              <div>
+                <dt>运费 {preview?.shippingFeeCents === 0 && <small>全场免运费</small>}</dt>
+                <dd>{preview ? money(preview.shippingFeeCents) : "—"}</dd>
+              </div>
+            </dl>
+            {Boolean(issue) && (
+              <div className="lm-recovery-box">
+                <Feedback error={message(issue)} />
+                <div className="lm-actions">
+                  <button className="lm-btn compact" type="button" onClick={retryQuote}>
+                    重新试算
+                  </button>
+                  {issueCode === "COUPON_UNAVAILABLE" && (
+                    <button className="lm-btn compact" type="button" onClick={() => applyCode("")}>
+                      不使用优惠券
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        <div className="lm-sticky-row">
+          <button
+            type="button"
+            className="lm-sticky-amount"
+            aria-expanded={showBreakdown}
+            aria-label={showBreakdown ? "收起费用明细" : "展开费用明细"}
+            onClick={() => setShowBreakdown((open) => !open)}
+          >
+            <span>{issue ? "试算未完成" : waiting ? "试算中" : "实付金额"}</span>
+            <strong className="lm-price" aria-live="polite">
+              {preview ? money(preview.payableAmountCents) : waiting ? "计算中…" : "—"}
+            </strong>
+            <small>{showBreakdown ? "收起明细" : "费用明细"}</small>
+          </button>
+          <button
+            className="lm-btn primary lm-sticky-submit"
+            type="button"
+            disabled={!ready}
+            onClick={() => void submit()}
+          >
+            {placing ? "提交中…" : "提交订单"}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -472,7 +545,7 @@ export function CheckoutPage() {
   );
 
   return (
-    <div className="lm-container lm-page lm-commerce">
+    <div className="lm-container lm-page lm-commerce lm-checkout-page">
       <Link className="lm-back-link" to="/cart">
         <ArrowLeft size={15} aria-hidden="true" /> 返回购物车
       </Link>

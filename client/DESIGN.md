@@ -115,13 +115,13 @@ components:
 
 **Creative North Star: "The Architectural Daily Shelf"**
 
-「落木 · LUOMU」 pairs a quiet Chinese lifestyle storefront with a restrained white operations console for `/admin`. The storefront opens with a compact search header, the 「日常器物」 heading, category links, and an uncropped 1:1 product gallery. A link next to the introduction jumps to the offers below the first product group.
+「落木 · LUOMU」 pairs a quiet Chinese lifestyle storefront with a restrained white operations console for `/admin`. The storefront opens with a compact search header, then a curated 「让书桌更利落」 hero whose four real desk products (keyboard, stand, cable box, lamp) give the first viewport a concrete shopping reason and a direct route into those products. Category links with live counts, a sortable in-sale shelf, a 热销单品 + voucher band, and uncropped 1:1 product tiles follow in one continuous reading path.
 
 Both surfaces speak one unified architectural grammar: pure white grounds, warm-stone square gallery frames calibrated to hold the store's 1:1 product assets without cropping, crisp 1px zinc hairlines, ink-black primary actions, and disciplined vermilion pricing set in self-hosted tabular numerals. The admin workspace strips away legacy dark-green sidebars in favor of a pure-white navigation rail, alabaster working ground, hairline-divided KPI strips, and grayscale data visualizations.
 
 **Key Characteristics:**
 - Pure-white borderless retail gallery on `#ffffff` with uncropped 1:1 warm-stone `#f4f3ef` product tiles
-- Compact search header, flat category links, a single sort control, and a separate section for offers
+- Compact search header, a curated desk-topic hero with real prices, flat category links (scrollable pills on mobile), a single sort control, and a separate section for the cumulative-sales hot product and offers
 - High-contrast ink-black primary controls (`#18181b`) with vermilion (`#c23a2b`) reserved strictly for prices, voucher values, favorite hearts, and cart counts
 - Tabular `Manrope` self-hosted numerals paired with native Chinese sans-serif stacks across both storefront and `/admin`
 - Flat hairline-layered white SaaS admin workspace sharing the exact token foundation
@@ -167,7 +167,7 @@ An achromatic architectural palette anchored in pure white, ink black, and calib
 
 ### Hierarchy
 - **Display** (`750`, `30px` / `1.875rem`, `1.25` line-height, `-0.02em` tracking): Product detail titles and page-level storefront headers.
-- **Homepage heading** (`650`, `34–48px`, `1.1` line-height): 「日常器物」. Shelf headings use `18–21px` at weight `700`.
+- **Homepage heading** (`700`, `34–46px`, `1.12` line-height): 「让书桌更利落」 hero title. Shelf headings use `18–21px` at weight `700`.
 - **Headline** (`750`, `24px` / `1.5rem`, `1.25` line-height, `-0.02em` tracking): `/admin` page headings.
 - **Title** (`700`, `17–21px`, `1.3` line-height): Section headings (`更多日常器物`), summary panels, drawers, and modal titles.
 - **Numeral** (`750`, `16–32px`, `Manrope`, `tabular-nums`): Prices, discount amounts, countdown clocks, and admin KPI figures.
@@ -179,14 +179,16 @@ An achromatic architectural palette anchored in pure white, ink black, and calib
 
 **The Heading Speaks Alone Rule.** Never place decorative kickers, uppercase English eyebrows, or tag pills above `h1`–`h3` headings; category or metadata belongs below or beside the title.
 
+**The Chinese Fallback Rule.** Manrope covers Latin glyphs and tabular numerals only; Chinese falls back to the native sans stack. Chinese legibility comes from weight contrast, `1.38–1.6` line-heights, `text-wrap: pretty`, and stable reserved line boxes (two-line card titles, fixed price rows)—never from fake letter-spacing on CJK text. Prices, stock counts, order numbers, countdowns, and report figures keep tabular alignment in every context.
+
 ## Layout
 
 - **Storefront Container:** Centered `min(1320px, calc(100% - 48px))` on desktop, tightening to `calc(100% - 36px)` below `1120px` and `calc(100% - 28px)` below `680px`.
 - **Storefront header:** Single sticky row at desktop widths, with brand, search capped at `500px`, and account shortcuts. At `≤ 920px`, the navigation drawer holds account links and discovery pages place search below the brand row.
-- **Homepage hierarchy:** The title, category links, and offers shortcut share one introduction. At `≤ 680px`, the five category labels fit in a single grid without horizontal scrolling. Sorting uses one native select. The offer rows follow the first shelf and stack on narrow screens.
-- **Product Gallery Grid:** Borderless 4-column grid (`gap: 30px 22px`) on desktop, 3 columns at `≤ 920px`, and 2 columns at `≤ 680px`.
-- **Commerce & Account Split:** Two-column layout pairing main list/forms with a sticky `320px` right summary card (`top: 96px`), collapsing cleanly to one column below `920px`.
-- **Admin Operations Grid:** Sticky `228px` pure-white left sidebar beside a fluid workspace (`max-width: 1480px`), 6-column hairline-divided KPI band (`3×2` at `≤ 960px`, `2×3` at `≤ 440px`), and `2fr / 1fr` analytics grid collapsing at `≤ 960px`.
+- **Homepage hierarchy:** The desk-topic hero (real in-stock products only; off-shelf items drop out) sits above the five category links with live counts. At `≤ 680px` the categories become a horizontally scrollable pill row with visible icons and counts—page-level horizontal overflow stays at zero. Sorting uses one native select and keeps the current shelf on screen while refreshing. The 热销单品 + voucher band follows the first shelf and stacks on narrow screens.
+- **Product Gallery Grid:** Borderless 4-column grid (`gap: 30px 22px`) on desktop, 3 columns at `≤ 920px`, and 2 columns at `≤ 680px`. Refetches keep previous items visible (`aria-busy`) instead of collapsing to a loading line; the latest request wins, and failures keep the last good shelf with an inline retry.
+- **Commerce & Account Split:** Two-column layout pairing main list/forms with a sticky `320px` right summary card (`top: 96px`), collapsing cleanly to one column below `920px`. On mobile checkout, a fixed bottom bar (`实付金额 + 提交订单`, safe-area aware) mirrors the same server quote; its expandable breakdown shows subtotal, coupon, member discount, and shipping. Page bottom padding grows so the last section stays fully readable above the bar.
+- **Admin Operations Grid:** Sticky `228px` pure-white left sidebar beside a fluid workspace (`max-width: 1480px`). The KPI band splits into a primary row （成交总额 / 已支付订单） and a secondary row （客单价 / 浏览 / 新增顾客 / 转化率）; a full-width 待处理事项 strip surfaces the low-stock count and its handling route above the analytics. Trend metric toggles 成交额 / 订单量 instead of mixing units on dual axes; category contribution renders as descending horizontal bars with share + amount labels. The grid collapses at `≤ 960px`.
 
 ## Elevation & Depth
 
@@ -214,23 +216,24 @@ Tactile, restrained, and immediately legible—every interactive control exposes
 - **Danger:** Crimson text (`#b91c1c`) with Crimson Tint hover surface.
 
 ### Search
-- **Shape:** Warm surface, `8px` corners, a fine border, and inline text submit. Focus strengthens the border.
-- **Suggestions:** On discovery pages, focusing an empty search reveals popular searches. Escape closes the suggestions.
+- **Shape:** Warm stone-tinted surface (`#f4f3ef` 60% mix), `8px` corners, a fine border, and inline text submit. Focus strengthens the border and whitens the field.
+- **Suggestions:** On discovery pages, focusing an empty search reveals 推荐搜索 terms (static configuration, each verified to return real results). Escape closes the suggestions; clear and submit stay reachable on desktop and mobile.
 
 ### Product Card
 - **Structure:** Completely borderless on pure `#ffffff` canvas—no outer card box or shadow.
-- **Media Stage:** `1:1` Gallery Stone (`#f4f3ef`) tile with `8px` corners and a circular `36px` favorite button inset from the upper-right corner.
-- **Typography:** Single-line title with underline on hover, muted subtitle, and grouped price, rating, and sales count. On mobile the price sits above the metadata.
+- **Media Stage:** `1:1` Gallery Stone (`#f4f3ef`) tile with `8px` corners and a circular favorite button inset from the upper-right corner (`36px` desktop, `40px` touch target on mobile). A product whose active SKUs are all out of stock carries a `暂时售罄` pill at the upper-left; the button keeps clear unselected / selected / hover / focus states.
+- **Typography:** Reading order is title → one selling-point subtitle → price → rating/sales. Titles reserve two lines (`-webkit-line-clamp: 2`, `min-height: 2.76em`) so price rows stay comparable across cards; only abnormally long titles truncate. Ranges show the minimum with `起`. When reviews exist the meta line reads like `★ 5.0 （1 条评价） · 已售 3`; with no reviews it converges to sales only. Price uses vermilion tabular figures on its own row.
 
 ### Voucher Row
 - **Style:** Hairline-separated rows inside a single warm section. Each row presents the vermilion face value, muted threshold, code, and text copy action.
 
 ### Filter & SKU Controls
-- **Catalog filters:** Plain category buttons use an ink underline for the current category. The controls wrap at narrow widths.
-- **SKU Options:** `6px` rounded rectangular buttons; selected fills Ink Black, sold-out disables cleanly with `售罄` label.
+- **Catalog filters:** Plain category buttons use an ink underline for the current category (horizontally scrollable on mobile). Applied keyword / category / price conditions also appear as removable chips in one `已用筛选` row with `清除全部` when several apply; editing the price inputs marks them `输入尚未生效` until `筛选` applies them. All state lives in URL params.
+- **SKU Options:** `6px` rounded rectangular buttons; the selected spec carries an ink outline + inner ring, a check icon, an `已选` legend, and a color swatch when the spec value has a reliable color mapping. Sold-out specs disable with a dashed border and `售罄` label. The internal SKU code lives in the spec table, not beside the quantity control.
+- **Quick add:** Only a product with exactly one in-stock spec may be added directly, and the button names that spec and its real price. Multi-spec products route to the detail page to choose first.
 
 ### Admin Data Surfaces & Drawers
-- **Tables & KPIs:** Single white bordered container with `#f7f7f8` table headers, row hover tint, and tabular alignment—never cards nested inside cards.
+- **Tables & KPIs:** Single white bordered container with `#f7f7f8` table headers, row hover tint, and tabular alignment—never cards nested inside cards. Money, quantity, and percent columns align right (header and cells) via the shared table's column alignment; primary actions, filters, helper text, and row actions stay visually distinct in toolbars.
 - **Drawers:** Native `<dialog>` slide-over (`720px` max width) with sticky header and footer action bar, Escape handling, and dashed drag-and-drop image upload zones.
 
 ## Do's and Don'ts

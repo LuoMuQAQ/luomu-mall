@@ -42,6 +42,7 @@ interface ProductSummary {
   id: number;
   avgRating: string;
   minPriceCents: number;
+  totalStock: number;
 }
 
 export const catalogRouter = Router();
@@ -78,13 +79,14 @@ catalogRouter.get("/products", async (request, response) => {
   }
   const from = `FROM lm_products p JOIN lm_categories c ON c.id = p.category_id
     LEFT JOIN lm_categories parent ON parent.id = c.parent_id
-    JOIN (SELECT product_id, MIN(price_cents) AS minPriceCents, MAX(price_cents) AS maxPriceCents
+    JOIN (SELECT product_id, MIN(price_cents) AS minPriceCents, MAX(price_cents) AS maxPriceCents,
+          SUM(stock) AS totalStock
           FROM lm_product_skus WHERE is_active GROUP BY product_id) price ON price.product_id = p.id
     WHERE ${conditions.join(" AND ")}`;
   const [count] = await rows<{ total: number }>(pool, `SELECT COUNT(*) AS total ${from}`, args);
   const items = await rows<ProductSummary>(pool, `SELECT p.id, p.spu_code AS spuCode, p.title, p.subtitle, p.brand,
     c.id AS categoryId, c.name AS categoryName, p.cover_url AS coverUrl,
-    price.minPriceCents, price.maxPriceCents, p.sales_count AS salesCount, p.view_count AS viewCount,
+    price.minPriceCents, price.maxPriceCents, price.totalStock, p.sales_count AS salesCount, p.view_count AS viewCount,
     p.avg_rating AS avgRating, p.review_count AS reviewCount ${from}
     ORDER BY ${sorts.get(query.sort)} LIMIT ? OFFSET ?`, [...args, query.pageSize, (query.page - 1) * query.pageSize]);
   await write(pool, `INSERT INTO lm_browse_logs

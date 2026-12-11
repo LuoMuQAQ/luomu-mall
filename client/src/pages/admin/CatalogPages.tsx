@@ -609,6 +609,7 @@ export function CatalogPage() {
             <>
               <DataTable
                 headers={["商品", "分类", "状态", "起售价", "在售库存", "操作"]}
+                align={["left", "left", "left", "right", "right", "left"]}
                 body={list.data.items.map((item) => [
                   <button
                     type="button"
@@ -747,6 +748,7 @@ export function CategoriesPage() {
           <div className="adm-surface">
             <DataTable
               headers={["分类名称", "标识", "层级", "商品数", "排序", "状态", "操作"]}
+              align={["left", "left", "center", "right", "right", "left", "left"]}
               body={list.data.map((item) => [
                 <strong className={item.parentId ? "adm-child-cat" : ""}>{item.name}</strong>,
                 item.slug,
@@ -1038,6 +1040,7 @@ export function CouponsPage() {
           <div className="adm-surface">
             <DataTable
               headers={["优惠券", "减免", "最低消费", "核销 / 名额", "有效期", "状态", "操作"]}
+              align={["left", "right", "right", "right", "left", "left", "left"]}
               body={list.data.map((item) => [
                 <span>
                   <strong>{item.title}</strong>

@@ -92,8 +92,8 @@ function SearchBar({
         </button>
       </form>
       {showSuggestions && (
-        <nav className="lm-hot-terms" aria-label="热门搜索">
-          <span>热门搜索</span>
+        <nav className="lm-hot-terms" aria-label="推荐搜索">
+          <span>推荐搜索</span>
           <div>
             {hotKeywords.map((term) => (
               <Link key={term} to={`/products${query({ keyword: term })}`}>
@@ -331,7 +331,7 @@ export function StoreLayout() {
                 落木 <small>LUOMU</small>
               </span>
             </Link>
-            <p>全场免运费 · 未付款订单 30 分钟锁库</p>
+            <p>全场免运费 · 下单后为你保留 30 分钟</p>
           </div>
 
           <nav className="lm-footer-links" aria-label="页脚商品分类">

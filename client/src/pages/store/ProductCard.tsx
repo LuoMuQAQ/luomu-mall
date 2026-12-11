@@ -49,7 +49,10 @@ export function ProductCard({ product, eager = false }: { product: ProductSummar
     avgRating,
     reviewCount,
     salesCount,
+    totalStock,
   } = product;
+
+  const soldOut = totalStock <= 0;
 
   return (
     <article className="lm-card">
@@ -57,6 +60,7 @@ export function ProductCard({ product, eager = false }: { product: ProductSummar
         <Link to={`/products/${id}`} className="lm-card-media" aria-label={`查看 ${title}`}>
           <ProductImage src={coverUrl} eager={eager} />
         </Link>
+        {soldOut && <span className="lm-card-stock">暂时售罄</span>}
         <FavoriteButton id={id} />
       </div>
       <div className="lm-card-body">
@@ -74,8 +78,13 @@ export function ProductCard({ product, eager = false }: { product: ProductSummar
             {maxPriceCents > minPriceCents && <small> 起</small>}
           </strong>
           <span className="lm-card-stats">
-            {reviewCount > 0 ? <Rating value={avgRating} /> : <span>暂无评分</span>}
-            <span aria-hidden="true">·</span>
+            {reviewCount > 0 && (
+              <>
+                <Rating value={avgRating} />
+                <span>（{number(reviewCount)} 条评价）</span>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
             <span>已售 {number(salesCount)}</span>
           </span>
         </div>

@@ -169,6 +169,7 @@ function OrderDrawerBody({ order, refresh }: { order: OrderDetail; refresh: () =
         <h3>商品明细</h3>
         <DataTable
           headers={["商品", "数量", "小计"]}
+          align={["left", "right", "right"]}
           body={order.items.map((item) => [
             <span className="adm-item-cell">
               <Thumbnail src={item.imageUrl} />
@@ -284,6 +285,7 @@ export function OrdersPage() {
             <>
               <DataTable
                 headers={["订单编号", "商品", "实付金额", "订单状态", "下单时间", "操作"]}
+                align={["left", "left", "right", "left", "left", "left"]}
                 body={list.data.items.map((item) => [
                   <button
                     type="button"
@@ -364,6 +366,7 @@ export function ReviewsPage() {
           <div className="adm-surface">
             <DataTable
               headers={["商品 / 订单", "评分", "评价正文", "状态", "评价时间", "操作"]}
+              align={["left", "right", "left", "left", "left", "left"]}
               body={list.data.items.map((item) => [
                 <span>
                   <strong>{item.title}</strong>
