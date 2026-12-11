@@ -1,7 +1,7 @@
 .store-root .store-commerce {
   font-variant-numeric: tabular-nums;
 }
-.store-commerce h1 {
+.store-root .store-commerce h1 {
   margin: 0 0 1.5rem;
   font-size: 2rem;
   line-height: 1.25;
@@ -316,13 +316,23 @@
   width: 100%;
   height: 100%;
   padding: .75rem;
-  border: 1px solid var(--lm-promo-line);
+  border: 1px solid var(--lm-line-strong);
   border-radius: var(--lm-radius-sm);
-  background: var(--lm-promo-soft);
-  color: var(--lm-promo-hover);
+  background: var(--lm-surface);
+  color: var(--lm-ink-secondary);
   text-align: start;
   overflow-wrap: anywhere;
   font-size: .875rem;
+}
+.store-checkout-coupon:not(:disabled):hover {
+  border-color: var(--lm-ink-secondary);
+  background: var(--lm-soft);
+}
+.store-checkout-coupon[aria-pressed="true"],
+.store-checkout-coupon[aria-pressed="true"]:not(:disabled):hover {
+  border-color: var(--lm-promo-hover);
+  background: var(--lm-promo-soft);
+  box-shadow: inset 0 0 0 1px var(--lm-promo-hover);
 }
 .store-checkout-coupon:disabled {
   border-color: var(--lm-line);
@@ -331,12 +341,17 @@
   cursor: not-allowed;
   opacity: 1;
 }
-.store-checkout-coupon[aria-pressed="true"],
-.store-checkout-coupon:not(:disabled):hover {
-  border-color: var(--lm-promo-hover);
+.store-checkout-coupon strong {
+  color: var(--lm-promo);
+  font-family: var(--lm-latin);
+  font-size: 1.25rem;
+  line-height: 1.2;
 }
-.store-checkout-coupon strong { font-size: 1.125rem; }
-.store-checkout-coupon small { font-size: .75rem; }
+.store-checkout-coupon:disabled strong { color: var(--lm-muted); }
+.store-checkout-coupon > span { color: var(--lm-ink); font-weight: 600; }
+.store-checkout-coupon:disabled > span { color: var(--lm-muted); }
+.store-checkout-coupon small { color: var(--lm-muted); font-size: .75rem; }
+.store-checkout-coupon[aria-pressed="true"] small:nth-of-type(2) { color: var(--lm-promo-hover); font-weight: 650; }
 .store-checkout-code {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -375,7 +390,7 @@
   .store-root .store-commerce .store-commerce-summary { position: static; }
 }
 @media (max-width: 36rem) {
-  .store-commerce h1 { margin-bottom: 1.125rem; font-size: 1.625rem; }
+  .store-root .store-commerce h1 { margin-bottom: 1.125rem; font-size: 1.625rem; }
   .store-cart-toolbar { padding-inline: .75rem; }
   .store-cart-columns { display: none; }
   .store-cart-item {

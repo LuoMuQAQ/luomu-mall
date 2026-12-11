@@ -1,6 +1,6 @@
-import { Star, X } from "lucide-react";
+import { ImagePlus, Star, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { ChangeEvent, FormEvent } from "react";
+import type { FormEvent } from "react";
 import { api, ApiError, message } from "../../lib/api";
 import type { OrderItem } from "./OrderData";
 import { Feedback, Modal, ProductImage } from "./StoreUI";
@@ -25,15 +25,15 @@ export function OrderReview({ orderPath, item, onClose, onSaved, onConflict }: R
   const [anonymous, setAnonymous] = useState(false);
   const [photos, setPhotos] = useState<{ url: string; name: string }[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [saving, setSaving] = useState(false);
   const [uploadErrors, setUploadErrors] = useState<string[]>([]);
   const [error, setError] = useState("");
   const flight = useRef<AbortController | null>(null);
   useEffect(() => () => flight.current?.abort(), []);
 
-  async function addPhotos(event: ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(event.currentTarget.files ?? []);
-    event.currentTarget.value = "";
+  async function addFiles(selected: FileList | File[] | null) {
+    const files = Array.from(selected ?? []);
     if (flight.current || files.length === 0) return;
     const available = maxPhotos - photos.length;
     if (files.length > available) {
@@ -92,6 +92,8 @@ export function OrderReview({ orderPath, item, onClose, onSaved, onConflict }: R
     }
   }
 
+  const uploadDisabled = uploading || saving || photos.length >= maxPhotos;
+
   return <Modal title="写评价" onClose={() => { if (!saving) onClose(); }}>
     <form className="store-order-review" onSubmit={(event) => { void submit(event); }}>
       <div className="store-order-review-product"><ProductImage src={item.imageUrl} className="store-order-thumbnail" />
@@ -113,10 +115,17 @@ export function OrderReview({ orderPath, item, onClose, onSaved, onConflict }: R
         <small className="store-order-character-count">{content.length} / {maxLength}</small>
       </label>
       <div className="store-order-review-upload">
-        <label className="store-field">晒图（选填）
+        <span className="store-order-upload-label">晒图（选填）</span>
+        <label className="store-order-upload-zone" data-dragging={dragging}
+          onDragEnter={(event) => { event.preventDefault(); if (!uploadDisabled) setDragging(true); }}
+          onDragOver={(event) => { event.preventDefault(); if (!uploadDisabled) setDragging(true); }}
+          onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }}
+          onDrop={(event) => { event.preventDefault(); setDragging(false); if (!uploadDisabled) void addFiles(event.dataTransfer.files); }}>
+          <ImagePlus size={24} aria-hidden="true" />
+          <span className="store-order-upload-title" aria-live="polite">{photos.length >= maxPhotos ? `晒图已达上限（${maxPhotos} 张）` : uploading ? "正在上传图片…" : "点击添加晒图，或将图片拖放到这里"}</span>
           <small>最多 {maxPhotos} 张，支持 JPEG / PNG / WebP，单张不超过 5 MB。已添加 {photos.length} 张。</small>
-          <input type="file" accept={photoTypes.join(",")} multiple disabled={uploading || saving || photos.length >= maxPhotos}
-            onChange={(event) => { void addPhotos(event); }} />
+          <input type="file" aria-label="添加晒图" accept={photoTypes.join(",")} multiple disabled={uploadDisabled}
+            onChange={(event) => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; void addFiles(files); }} />
         </label>
         {photos.length > 0 && <ul className="store-order-review-photos" aria-label="已上传的晒图">
           {photos.map((photo) => <li key={photo.url}>
@@ -126,7 +135,6 @@ export function OrderReview({ orderPath, item, onClose, onSaved, onConflict }: R
             </button>
           </li>)}
         </ul>}
-        {uploading && <p role="status" className="store-muted">正在上传图片…</p>}
         {uploadErrors.length > 0 && <div className="store-order-upload-errors" role="alert">
           <strong>图片未能添加，请根据提示重新选择：</strong>
           <ul>{uploadErrors.map((reason, index) => <li key={index}>{reason}</li>)}</ul>

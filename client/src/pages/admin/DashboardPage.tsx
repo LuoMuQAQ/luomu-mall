@@ -15,10 +15,21 @@ interface Report {
   lowStock: { id: number; skuCode: string; specSummary: string; stock: number; threshold: number; productId: number; title: string; coverUrl: string | null }[];
   lowStockCount: number;
 }
-const palette = ["#18181b", "#c23a2b", "#52525b", "#a1a1aa", "#d4d4d8", "#3f3f46", "#71717a"];
+const palette = ["#18181b", "#3f3f46", "#52525b", "#71717a", "#a1a1aa", "#d4d4d8"];
 const shopDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
 const axis = { fill: "var(--admin-axis)", fontSize: 11 };
-const tooltipItems = { color: "var(--lm-ink-secondary)" };
+const tooltipContent = {
+  backgroundColor: "var(--lm-surface)",
+  border: "1px solid var(--lm-line)",
+  borderRadius: 6,
+  boxShadow: "var(--lm-shadow-md)",
+  color: "var(--lm-ink)",
+  fontSize: 12,
+  padding: "8px 10px",
+};
+const tooltipLabel = { color: "var(--lm-muted)", fontSize: 12, marginBottom: 4 };
+const tooltipItems = { color: "var(--lm-ink-secondary)", fontSize: 12 };
+const tooltipWrapper = { outline: "none" };
 const smallMoney = (value: number) => value >= 1_000_000 ? `${number(value / 1_000_000)}万` : number(value / 100);
 
 export default function DashboardPage() {
@@ -67,7 +78,7 @@ export default function DashboardPage() {
                   <XAxis dataKey="date" tickFormatter={(value: string) => value.slice(5).replace("-", "/")} minTickGap={24} tick={axis} tickLine={false} axisLine={false} />
                   <YAxis yAxisId="money" tick={axis} axisLine={false} tickLine={false} width={48} tickFormatter={smallMoney} />
                   <YAxis yAxisId="orders" orientation="right" tick={axis} axisLine={false} tickLine={false} width={28} allowDecimals={false} />
-                  <Tooltip itemStyle={tooltipItems} labelFormatter={(value) => String(value)} formatter={(value, label) => label === "成交额" ? [money(Number(value)), label] : [number(Number(value)), label]} />
+                  <Tooltip contentStyle={tooltipContent} labelStyle={tooltipLabel} itemStyle={tooltipItems} wrapperStyle={tooltipWrapper} cursor={{ stroke: "var(--lm-line-strong)", strokeDasharray: "3 3" }} labelFormatter={(value) => String(value)} formatter={(value, label) => label === "成交额" ? [money(Number(value)), label] : [number(Number(value)), label]} />
                   <Bar name="订单量" dataKey="paidOrders" yAxisId="orders" fill="var(--lm-line-strong)" radius={[4, 4, 0, 0]} maxBarSize={30} isAnimationActive={false} />
                   <Line name="成交额" type="monotone" dataKey="gmvCents" yAxisId="money" stroke="var(--lm-ink)" strokeWidth={2.3} dot={false} activeDot={{ r: 4, fill: "var(--lm-promo)" }} isAnimationActive={false} />
                 </ComposedChart>
@@ -82,7 +93,7 @@ export default function DashboardPage() {
                   <PieChart><Pie data={categorySales} dataKey="gmvCents" nameKey="name"
                     outerRadius="93%" innerRadius="73%" stroke="var(--lm-surface)" strokeWidth={2} isAnimationActive={false}>
                     {categorySales.map((item, index) => <Cell key={item.name} fill={palette[index % palette.length]} />)}
-                  </Pie><Tooltip itemStyle={tooltipItems} formatter={(value) => money(Number(value))} /></PieChart>
+                  </Pie><Tooltip contentStyle={tooltipContent} labelStyle={tooltipLabel} itemStyle={tooltipItems} wrapperStyle={tooltipWrapper} formatter={(value) => money(Number(value))} /></PieChart>
                 </ResponsiveContainer>
                 <div className="donut-label"><strong>{number(categorySales.length)}</strong><span>成交品类</span></div>
               </div>

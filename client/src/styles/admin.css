@@ -74,7 +74,7 @@ body:has(.admin-root) { margin: 0; }
   }
   .admin-brand { display: inline-flex; align-items: center; gap: 9px; color: var(--lm-ink); font-size: 21px; font-weight: 750; line-height: 1; }
   .admin-brand svg { flex: none; }
-  .brand-latin { color: var(--lm-muted); font-size: 11px; font-weight: 700; letter-spacing: .08em; }
+  .brand-latin { color: var(--lm-muted); font-family: var(--lm-latin); font-size: 11px; font-weight: 700; letter-spacing: .08em; }
   .rail-brand { padding: 6px 10px 14px; display: block; width: fit-content; }
   .nav-group { padding: 14px 0 3px; }
   .nav-label { display: block; padding: 0 10px 5px; color: var(--lm-muted); font-size: 12px; }
@@ -110,7 +110,7 @@ body:has(.admin-root) { margin: 0; }
   .metric + .metric { border-left: 1px solid var(--lm-line); }
   .metric div { display: flex; align-items: center; gap: 5px; justify-content: space-between; color: var(--lm-muted); font-size: 13px; }
   .metric div svg { color: var(--lm-ink-secondary); flex: none; }
-  .metric strong { display: block; margin-top: 8px; line-height: 1.2; font-size: 23px; font-weight: 720; overflow-wrap: anywhere; letter-spacing: -.025em; }
+  .metric strong { display: block; margin-top: 8px; line-height: 1.2; font-family: var(--lm-latin); font-size: 23px; font-weight: 720; overflow-wrap: anywhere; letter-spacing: -.025em; }
   .dashboard-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(245px, 1fr); gap: 16px; }
   .panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 15px 16px 12px; }
   .panel-heading h2, .popular-panel h2 { font-size: 17px; font-weight: 700; }
@@ -123,7 +123,7 @@ body:has(.admin-root) { margin: 0; }
   .category-panel { display: flex; flex-direction: column; }
   .donut { position: relative; align-self: center; height: 136px; width: 136px; }
   .donut-label { pointer-events: none; position: absolute; inset: 0; display: grid; align-content: center; text-align: center; line-height: 1.2; }
-  .donut-label strong { font-size: 26px; }
+  .donut-label strong { font-family: var(--lm-latin); font-size: 26px; }
   .donut-label span { font-size: 11px; color: var(--lm-muted); margin-top: 4px; }
   .category-legend { list-style: none; padding: 8px 16px 15px; display: grid; gap: 4px; }
   .category-legend li, .category-legend li > span { display: flex; align-items: center; gap: 7px; }

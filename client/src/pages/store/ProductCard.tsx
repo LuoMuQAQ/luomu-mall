@@ -26,16 +26,16 @@ export function FavoriteButton({ id, labeled = false }: { id: number; labeled?: 
   </div>;
 }
 
-export function ProductCard({ product }: { product: ProductSummary }) {
+export function ProductCard({ product, eager = false }: { product: ProductSummary; eager?: boolean }) {
   const { id, coverUrl, categoryName, brand, title, subtitle, minPriceCents, maxPriceCents, avgRating, reviewCount, salesCount } = product;
   return <article className="store-product-card">
     <Link to={`/products/${id}`} className="store-product-media" aria-label={`查看 ${title}`}>
-      <ProductImage src={coverUrl} />
+      <ProductImage src={coverUrl} eager={eager} />
     </Link>
     <FavoriteButton id={id} />
     <div className="store-product-copy">
-      <span className="store-product-meta">{brand && `${brand} · `}{categoryName}</span>
       <h3><Link to={`/products/${id}`} title={title}>{title}</Link></h3>
+      <span className="store-product-meta">{brand && `${brand} · `}{categoryName}</span>
       <p title={subtitle ?? undefined}>{subtitle}</p>
       <div className="store-product-bottom"><strong className="store-price">{money(minPriceCents)}{maxPriceCents > minPriceCents && <small> 起</small>}</strong>
         <span>{reviewCount > 0 ? <Rating value={avgRating} /> : "暂无评分"}<span>已售 {number(salesCount)}</span></span>
@@ -44,8 +44,8 @@ export function ProductCard({ product }: { product: ProductSummary }) {
   </article>;
 }
 
-export function ProductsGrid({ products }: { products: ProductSummary[] }) {
-  return <div className="store-product-grid">{products.map((product) => <ProductCard key={product.id} product={product} />)}</div>;
+export function ProductsGrid({ products, eager = false }: { products: ProductSummary[]; eager?: boolean }) {
+  return <div className="store-product-grid">{products.map((product) => <ProductCard key={product.id} product={product} eager={eager} />)}</div>;
 }
 
 export function CatalogHeading({ title, to }: { title: string; to: string }) {

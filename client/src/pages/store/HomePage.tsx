@@ -20,13 +20,13 @@ export function HomePage() {
     <section aria-labelledby="store-home-title" className="store-hero">
       <div className="store-hero-copy">
         <h1 id="store-home-title">简洁实用的<br />日常生活百货</h1>
-        <p>{lead?.subtitle ? `${lead.title}：${lead.subtitle}` : "从桌面到出行，挑选适合每天使用的器物。"}全场免运费。</p>
+        <div className="store-hero-summary"><p>{lead?.subtitle ? `${lead.title}：${lead.subtitle}` : "从桌面到出行，挑选适合每天使用的器物。"}</p><span className="store-hero-shipping">全场免运费。</span></div>
         <div className="store-actions"><Link className="store-button primary" to={leadHref}>立即选购 <ArrowRight size={16} /></Link>
           <Link className="store-button" to="/products">浏览全部商品</Link></div>
       </div>
       {lead ? <Link to={leadHref} className="store-hero-product" aria-label={`查看热销商品 ${lead.title}`}>
         <ProductImage src={lead.coverUrl} eager />
-        <div><span>热销首位</span><strong>{lead.title}</strong><b className="store-price">{money(lead.minPriceCents)}{lead.maxPriceCents > lead.minPriceCents && <small> 起</small>}</b></div>
+        <div><strong>{lead.title}</strong><span>{lead.brand && `${lead.brand} · `}{lead.categoryName}</span><b className="store-price">{money(lead.minPriceCents)}{lead.maxPriceCents > lead.minPriceCents && <small> 起</small>}</b></div>
         <ChevronRight className="store-hero-arrow" size={20} />
       </Link> : <div className="store-hero-product store-hero-state">{!sales.data ? <ResourceState {...sales} retry={sales.reload} /> : <p>暂未上架商品，欢迎稍后再来。</p>}</div>}
     </section>
@@ -49,11 +49,11 @@ export function HomePage() {
     </section>
     <section className="store-home-section"><CatalogHeading title="热销精选" to="/products?sort=sales" />
       <ResourceState {...sales} retry={sales.reload} />
-      {sales.data && (sales.data.items.length ? <ProductsGrid products={sales.data.items} /> : <Empty title="暂无在售商品" />)}
+      {sales.data && (sales.data.items.length ? <ProductsGrid products={sales.data.items} eager /> : <Empty title="暂无在售商品" />)}
     </section>
     <section className="store-home-section"><CatalogHeading title="高分好评" to="/products?sort=rating" />
       <ResourceState {...ratings} retry={ratings.reload} />
-      {ratings.data && (ratings.data.items.some(({ reviewCount }) => reviewCount > 0) ? <ProductsGrid products={ratings.data.items.filter(({ reviewCount }) => reviewCount > 0)} /> : <Empty title="暂无已评分商品" />)}
+      {ratings.data && (ratings.data.items.some(({ reviewCount }) => reviewCount > 0) ? <ProductsGrid products={ratings.data.items.filter(({ reviewCount }) => reviewCount > 0)} eager /> : <Empty title="暂无已评分商品" />)}
     </section>
   </div>;
 }
