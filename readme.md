@@ -1,6 +1,6 @@
 # 落木 · LUOMU
 
-「落木」是一个生活方式百货购物网站课程项目，使用 React、Express 和 MySQL。
+「落木」是一个生活方式百货购物网站课程项目，使用 React、Express 和 MySQL。本项目以 MIT 许可证开源，见 [LICENSE](./LICENSE)。
 
 胡喆 · 202430452451 · 网络工程
 
