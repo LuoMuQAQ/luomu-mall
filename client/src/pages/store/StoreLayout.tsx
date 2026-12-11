@@ -64,7 +64,7 @@ export function StoreLayout() {
     </div></div>
     <header className="store-header"><div className="store-container store-nav">
       <button type="button" className="store-icon store-mobile-toggle" aria-label="打开分类菜单" aria-expanded={menu} onClick={() => setMenu(true)}><Menu size={22} /></button>
-      <Link className="store-brand" to="/" aria-label="落木商城首页"><BrandMark /><span>落木 <b>LUOMU</b></span></Link>
+      <Link className="store-brand" to="/" aria-label="落木商城首页"><span>落木</span></Link>
       <nav className="store-nav-categories" aria-label="商品分类">{categoryLinks}</nav>
       <div className="store-desktop-search"><SearchForm key={keyword} initial={keyword} /></div>
       <div className="store-nav-tools">
