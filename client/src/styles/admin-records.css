@@ -1,0 +1,1772 @@
+/* admin-records.css — 落木后台「订单 / 顾客 / 评价 / 行为日志 / 邮件记录」
+ *
+ * 视觉目标：把所有记录类页面读成一张纸账。工作区是浅暖灰，数据区是一整张白纸，
+ * 只用发丝线、留白与字重分组；状态是短文本 + 一个低饱和圆点；金额与时间用等宽
+ * 数字列对齐。所有样式以 .adr- 前缀新增，或限定在 .adr-page / .adr-sheet 之下，
+ * 不影响目录、概览等其它后台页面。
+ */
+
+/* ------------------------------------------------------------------ *
+ * 1. 页面骨架：标题与主操作 → 筛选 → 数据纸
+ * ------------------------------------------------------------------ */
+
+.adr-page {
+  display: grid;
+  gap: var(--lm-space-4);
+  min-width: 0;
+  color: var(--lm-ink);
+}
+
+.adr-page > * {
+  min-width: 0;
+}
+
+.adr-page > .adm-feedback {
+  margin-bottom: 0;
+}
+
+/* 与共享 PageHead 对齐：标题 + 主操作，不再占一整行解释页面用途 */
+.adr-page .adm-page-head {
+  align-items: flex-end;
+  gap: 10px var(--lm-space-4);
+  margin-bottom: 0;
+}
+
+.adr-page .adm-page-head-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.adr-page .adm-page-head h1 {
+  font-size: var(--lm-admin-title);
+  font-weight: var(--lm-weight-semi);
+  letter-spacing: -0.01em;
+  line-height: var(--lm-leading-title);
+}
+
+.adr-page .adm-page-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--lm-space-2);
+  margin-left: auto;
+}
+
+.adr-page .adm-page-actions .adm-btn {
+  min-height: 36px;
+  height: 36px;
+}
+
+.adr-primary-action {
+  display: inline-flex;
+}
+
+.adr-primary-action .adm-btn,
+.adr-primary-action .adm-btn:hover {
+  border-color: var(--lm-primary);
+  background: var(--lm-primary);
+  color: var(--lm-primary-ink);
+}
+
+.adr-primary-action .adm-btn:hover {
+  border-color: var(--lm-primary-hover);
+  background: var(--lm-primary-hover);
+}
+
+.adr-sheet {
+  width: 100%;
+  min-width: 0;
+  background: var(--lm-surface);
+  border-top: 1px solid var(--lm-line);
+  border-bottom: 1px solid var(--lm-line);
+}
+
+/* 载入 / 错误只保留文字与重试，不再套一层描边卡片 */
+.adr-page .adm-state.adm-surface {
+  border: 0;
+  background: transparent;
+}
+
+/* ------------------------------------------------------------------ *
+ * 2. 筛选：标签与输入同一基线，条件可回看、可清除
+ * ------------------------------------------------------------------ */
+
+.adr-page .adm-filters {
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px 16px;
+}
+
+.adr-filter-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-medium);
+}
+
+.adr-filter-field > span {
+  white-space: nowrap;
+}
+
+.adr-filter-field select {
+  min-height: 36px;
+  padding: 6px 9px;
+  font-size: var(--lm-text-sm);
+}
+
+.adr-filter-field input[type="date"] {
+  min-height: 36px;
+  padding: 6px 9px;
+  font-size: var(--lm-text-sm);
+  color: var(--lm-ink-secondary);
+}
+
+.adr-filter-dash {
+  color: var(--lm-muted);
+}
+
+/* 搜索框：图标与输入共用一条描边，聚焦时整块出现焦点环 */
+.adr-page .adm-filters .adr-filter-keyword {
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--lm-line-strong);
+  border-radius: var(--lm-radius-sm);
+  background: var(--lm-surface);
+}
+
+.adr-page .adm-filters .adr-filter-keyword:hover {
+  border-color: var(--lm-ink-secondary);
+}
+
+.adr-page .adm-filters .adr-filter-keyword:focus-within {
+  outline: 2px solid var(--lm-ink);
+  outline-offset: 1px;
+}
+
+.adr-page .adm-filters .adr-filter-keyword input {
+  width: min(210px, 100%);
+  min-height: 34px;
+  padding: 6px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--lm-text-sm);
+}
+
+.adr-page .adm-filters .adr-filter-keyword input:focus-visible {
+  outline: none;
+}
+
+.adr-conditions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--lm-line-subtle);
+  background: var(--lm-soft);
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+}
+
+.adr-conditions .adm-text-btn {
+  color: var(--lm-ink);
+}
+
+/* ------------------------------------------------------------------ *
+ * 3. 表格：账本式表头，48–56px 数据行，数字右对齐
+ * ------------------------------------------------------------------ */
+
+.adr-page .adm-table-wrap {
+  width: 100%;
+  max-width: 100%;
+}
+
+.adr-page th {
+  height: 40px;
+  padding: 0 16px;
+  background: var(--lm-page);
+  border-bottom: 1px solid var(--lm-line);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-semi);
+  letter-spacing: 0.02em;
+  color: var(--lm-muted);
+  vertical-align: middle;
+}
+
+.adr-page td {
+  height: 52px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--lm-line-subtle);
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-sm);
+  line-height: 1.45;
+  vertical-align: middle;
+}
+
+.adr-page tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.adr-page tbody tr:hover td {
+  background: var(--lm-soft);
+}
+
+.adr-page td small {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  line-height: 1.4;
+}
+
+.adr-money {
+  color: var(--lm-ink);
+  font-weight: var(--lm-weight-semi);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.adr-mono {
+  font-family: var(--lm-mono);
+  font-size: var(--lm-text-xs);
+  letter-spacing: 0.01em;
+}
+
+.adr-cell-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.adr-cell-main > strong {
+  min-width: 120px;
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--lm-ink);
+  font-weight: var(--lm-weight-medium);
+}
+
+.adr-cell-main > small {
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.adr-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--lm-ink);
+  font-family: var(--lm-mono);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-medium);
+  letter-spacing: 0.01em;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.adr-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.adr-ref {
+  color: var(--lm-ink);
+  font-family: var(--lm-mono);
+  font-size: var(--lm-text-xs);
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.adr-ref:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.adr-truncate {
+  display: block;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adr-wrap {
+  display: inline;
+  white-space: nowrap;
+}
+
+.adr-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
+}
+
+.adr-customer-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.adr-customer-cell > span:last-child {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.adr-customer-cell strong {
+  overflow: hidden;
+  color: var(--lm-ink);
+  font-weight: var(--lm-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adr-customer-cell small {
+  max-width: 280px;
+  overflow: hidden;
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adr-customer-cell:hover strong {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.adr-tier {
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-medium);
+  white-space: nowrap;
+}
+
+.adr-tier[data-tier="SILVER"] {
+  color: var(--lm-ink);
+}
+
+.adr-tier[data-tier="GOLD"] {
+  color: var(--lm-brand);
+}
+
+/* ------------------------------------------------------------------ *
+ * 4. 状态：短文本 + 低饱和圆点，不用彩色胶囊
+ * ------------------------------------------------------------------ */
+
+.adr-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-medium);
+  white-space: nowrap;
+}
+
+.adr-state > i {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.adr-state.tone-good {
+  color: var(--lm-ink-secondary);
+}
+
+.adr-state.tone-good > i {
+  background: var(--lm-success);
+}
+
+.adr-state.tone-wait {
+  color: var(--lm-warning);
+}
+
+.adr-state.tone-wait > i {
+  background: var(--lm-warning);
+}
+
+.adr-state.tone-bad {
+  color: var(--lm-danger);
+}
+
+.adr-state.tone-bad > i {
+  background: var(--lm-danger);
+}
+
+.adr-state.tone-quiet {
+  color: var(--lm-muted);
+}
+
+.adr-state.tone-quiet > i {
+  background: var(--lm-line-strong);
+}
+
+/* ------------------------------------------------------------------ *
+ * 5. 待处理条：先把要动手的订单摆出来
+ * ------------------------------------------------------------------ */
+
+.adr-todo {
+  border-bottom: 1px solid var(--lm-line);
+}
+
+.adr-todo-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 14px 16px 10px;
+}
+
+.adr-todo-head h2 {
+  font-size: var(--lm-title-sm);
+  font-weight: var(--lm-weight-semi);
+  line-height: var(--lm-leading-title);
+}
+
+.adr-todo-head > span {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+}
+
+.adr-todo-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.adr-todo-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px 16px;
+  border: 0;
+  border-left: 1px solid var(--lm-line-subtle);
+  background: transparent;
+  color: var(--lm-ink);
+  text-align: left;
+  transition: background-color var(--lm-dur-control) var(--lm-ease);
+}
+
+.adr-todo-item:first-child {
+  border-left: 0;
+}
+
+.adr-todo-item:hover,
+.adr-todo-item[aria-pressed="true"] {
+  background: var(--lm-soft);
+}
+
+.adr-todo-count {
+  min-width: 36px;
+  color: var(--lm-ink-secondary);
+  font-family: var(--lm-latin);
+  font-size: 26px;
+  font-weight: var(--lm-weight-semi);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  text-align: right;
+}
+
+.adr-todo-item[aria-pressed="true"] .adr-todo-count {
+  color: var(--lm-ink);
+}
+
+.adr-todo-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.adr-todo-copy > strong {
+  font-weight: var(--lm-weight-semi);
+  font-size: var(--lm-text-sm);
+}
+
+.adr-todo-copy > small {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+}
+
+.adr-todo-item > svg {
+  margin-left: auto;
+  flex: none;
+  color: var(--lm-muted);
+}
+
+/* ------------------------------------------------------------------ *
+ * 6. 抽屉：宽度交给共享 Drawer 的 size（订单 lg=840，其余 md=720），
+ *    小标题 + 细分隔线，底部不做悬浮栏，正文由抽屉主体滚动。
+ * ------------------------------------------------------------------ */
+
+.adr-page .adm-drawer .adm-drawer-head {
+  min-height: 60px;
+  padding: 12px 24px;
+}
+
+.adr-page .adm-drawer .adm-drawer-head h2 {
+  font-size: var(--lm-title-md);
+  font-weight: var(--lm-weight-semi);
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.adr-page .adm-drawer .adm-drawer-body {
+  padding: 20px 24px 34px;
+}
+
+.adr-drawer {
+  display: grid;
+  gap: 24px;
+  min-width: 0;
+}
+
+.adr-drawer .adm-feedback {
+  margin-bottom: 0;
+}
+
+.adr-section {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding-top: 20px;
+  border-top: 1px solid var(--lm-line);
+}
+
+.adr-drawer > .adr-section:first-child,
+.adr-section--first {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.adr-section > h3 {
+  font-size: var(--lm-title-sm);
+  font-weight: var(--lm-weight-semi);
+  line-height: var(--lm-leading-title);
+  color: var(--lm-ink);
+}
+
+.adr-section > .adm-btn {
+  justify-self: start;
+}
+
+.adr-kicker {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-semi);
+  letter-spacing: 0.02em;
+}
+
+.adr-help {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  line-height: var(--lm-leading-body);
+}
+
+.adr-empty-line {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+}
+
+.adr-quote {
+  padding: 10px 14px;
+  border-left: 2px solid var(--lm-line-strong);
+  background: var(--lm-page);
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-sm);
+  line-height: var(--lm-leading-body);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.adr-quote > small {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+}
+
+.adr-quote > p {
+  margin: 0;
+}
+
+.adr-note {
+  padding: 10px 12px;
+  border-radius: var(--lm-radius-sm);
+  background: var(--lm-warning-soft);
+  color: var(--lm-warning);
+  font-size: var(--lm-text-xs);
+  line-height: var(--lm-leading-body);
+}
+
+.adr-note--danger {
+  background: var(--lm-danger-soft);
+  color: var(--lm-danger);
+}
+
+/* 概览事实：两列标签 + 值，宽度不足时自然降为单列 */
+.adr-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 24px;
+  margin: 0;
+}
+
+.adr-facts > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.adr-facts dt {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+}
+
+.adr-facts dd {
+  margin: 0;
+  color: var(--lm-ink);
+  font-size: var(--lm-text-sm);
+  font-weight: var(--lm-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.adr-facts-wide {
+  grid-column: 1 / -1;
+}
+
+/* 表单与字段就近校验 */
+.adr-form {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.adr-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.adr-field {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-semi);
+}
+
+.adr-field input,
+.adr-field textarea {
+  min-height: 36px;
+  font-size: var(--lm-text-sm);
+  font-weight: var(--lm-weight);
+}
+
+.adr-field textarea {
+  line-height: var(--lm-leading-body);
+}
+
+.adr-field input[aria-invalid="true"] {
+  border-color: var(--lm-danger);
+}
+
+.adr-field input[aria-invalid="true"]:focus-visible {
+  outline-color: var(--lm-danger);
+}
+
+.adr-field-error {
+  color: var(--lm-danger);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-medium);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.adr-action-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.adr-action-bar .adr-help {
+  max-width: 380px;
+}
+
+/* 抽屉顶部的操作区：软底 + 左侧细线提示，不套边框卡片 */
+.adr-section--action {
+  padding: 16px 18px;
+  border: 0;
+  border-left: 2px solid var(--lm-line-strong);
+  border-radius: var(--lm-radius-sm);
+  background: var(--lm-page);
+}
+
+.adr-section--danger {
+  border-left-color: var(--lm-danger-line);
+  background: var(--lm-danger-soft);
+}
+
+.adr-section--idle {
+  border-left-color: var(--lm-line);
+}
+
+/* 订单概览 */
+.adr-order-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px 24px;
+  padding: 18px 20px;
+  border-radius: var(--lm-radius);
+  background: var(--lm-page);
+}
+
+.adr-order-hero-state {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.adr-order-hero-amount {
+  display: grid;
+  gap: 4px;
+  justify-items: end;
+  text-align: right;
+}
+
+.adr-order-hero-amount .adr-money {
+  font-size: 26px;
+  font-weight: var(--lm-weight-semi);
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.adr-hero-sub {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  line-height: 1.5;
+}
+
+.adr-hero-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin: 2px 0 0;
+}
+
+.adr-hero-times > div {
+  display: grid;
+  gap: 2px;
+}
+
+.adr-hero-times dt {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+}
+
+.adr-hero-times dd {
+  margin: 0;
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 时间线 */
+.adr-timeline {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.adr-timeline > li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 0 10px;
+  padding-bottom: 16px;
+}
+
+.adr-timeline > li:last-child {
+  padding-bottom: 0;
+}
+
+.adr-timeline > li::before {
+  content: "";
+  position: absolute;
+  top: 13px;
+  bottom: 0;
+  left: 5px;
+  width: 1px;
+  background: var(--lm-line);
+}
+
+.adr-timeline > li:last-child::before {
+  display: none;
+}
+
+.adr-timeline-dot {
+  width: 7px;
+  height: 7px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--lm-ink);
+}
+
+.adr-timeline-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.adr-timeline-main > strong {
+  color: var(--lm-ink);
+  font-size: var(--lm-text-sm);
+  font-weight: var(--lm-weight-semi);
+}
+
+.adr-timeline-main > small {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+}
+
+.adr-timeline time {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 抽屉内表格：商品缩略图行略高一点，金额仍右对齐 */
+.adr-drawer .adm-thumb {
+  width: 40px;
+  height: 40px;
+}
+
+.adr-item-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.adr-item-cell > span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.adr-item-cell > span > strong {
+  color: var(--lm-ink);
+  font-weight: var(--lm-weight-medium);
+}
+
+.adr-item-cell > span > small {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+}
+
+/* ------------------------------------------------------------------ *
+ * 7. 顾客抽屉
+ * ------------------------------------------------------------------ */
+
+.adr-customer-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--lm-line);
+}
+
+.adr-avatar-lg {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--lm-line);
+  border-radius: var(--lm-radius);
+  background: var(--lm-soft);
+  color: var(--lm-ink);
+  font-size: var(--lm-title-sm);
+  font-weight: var(--lm-weight-semi);
+}
+
+.adr-customer-id {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.adr-customer-id > strong {
+  color: var(--lm-ink);
+  font-size: var(--lm-title-sm);
+  font-weight: var(--lm-weight-semi);
+}
+
+.adr-customer-id > small {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  overflow-wrap: anywhere;
+}
+
+.adr-status-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+/* 行为轨迹：按日分组，逐行核对时间与行为 */
+.adr-trace {
+  display: grid;
+  gap: 16px;
+}
+
+.adr-trace-day {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.adr-trace-date {
+  padding-top: 2px;
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-semi);
+  white-space: nowrap;
+}
+
+.adr-trace-list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.adr-trace-list > li {
+  display: grid;
+  grid-template-columns: 62px 10px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 0;
+}
+
+.adr-trace-time {
+  color: var(--lm-muted);
+  font-family: var(--lm-mono);
+  font-size: var(--lm-text-xs);
+}
+
+.adr-trace-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--lm-line-strong);
+}
+
+.adr-trace-dot[data-kind="purchase"] {
+  background: var(--lm-brand);
+}
+
+.adr-trace-main {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.adr-trace-main > strong {
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-medium);
+}
+
+.adr-trace-main > small {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------ *
+ * 8. 评价
+ * ------------------------------------------------------------------ */
+
+.adr-rating-text {
+  color: var(--lm-ink);
+  font-weight: var(--lm-weight-semi);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.adr-review-cell {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.adr-review-cell > small {
+  white-space: normal;
+}
+
+.adr-review-context {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 24px;
+  margin: 0;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--lm-line);
+}
+
+.adr-review-context > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.adr-review-context dt {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+}
+
+.adr-review-context dd {
+  margin: 0;
+  color: var(--lm-ink);
+  font-size: var(--lm-text-sm);
+  font-weight: var(--lm-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.adr-review-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.adr-rating {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.adr-rating > i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--lm-line);
+}
+
+.adr-rating > i.is-on {
+  background: var(--lm-ink);
+}
+
+.adr-rating > b {
+  margin-left: 6px;
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-semi);
+  font-variant-numeric: tabular-nums;
+}
+
+.adr-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--lm-line);
+  border-radius: var(--lm-radius-xs);
+  background: var(--lm-surface);
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-medium);
+  white-space: nowrap;
+}
+
+.adr-review-text {
+  color: var(--lm-ink);
+  font-size: var(--lm-text-sm);
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.adr-review-shots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.adr-review-shots > a {
+  display: block;
+}
+
+.adr-review-shots img {
+  display: block;
+  width: 96px;
+  height: 96px;
+  object-fit: cover;
+  border: 1px solid var(--lm-line);
+  border-radius: var(--lm-radius-xs);
+  background: var(--lm-tile);
+}
+
+/* ------------------------------------------------------------------ *
+ * 9. 行为日志
+ * ------------------------------------------------------------------ */
+
+.adr-seg {
+  display: inline-flex;
+  width: fit-content;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--lm-line);
+  border-radius: var(--lm-radius-sm);
+  background: var(--lm-soft);
+}
+
+.adr-seg > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--lm-radius-xs);
+  background: transparent;
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-sm);
+  font-weight: var(--lm-weight-medium);
+  transition: background-color var(--lm-dur-control) var(--lm-ease), color var(--lm-dur-control) var(--lm-ease);
+}
+
+.adr-seg > button:hover {
+  color: var(--lm-ink);
+}
+
+.adr-seg > button[aria-pressed="true"] {
+  border-color: var(--lm-line);
+  background: var(--lm-surface);
+  color: var(--lm-ink);
+  font-weight: var(--lm-weight-semi);
+}
+
+.adr-hot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--lm-line-subtle);
+}
+
+.adr-hot-label {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-semi);
+  white-space: nowrap;
+}
+
+.adr-hot-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.adr-hot-word {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 1px 0;
+  border: 0;
+  background: transparent;
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+}
+
+.adr-hot-word > b {
+  color: var(--lm-muted);
+  font-family: var(--lm-latin);
+  font-size: 12px;
+  font-weight: var(--lm-weight-semi);
+}
+
+.adr-hot-word:hover,
+.adr-hot-word[aria-pressed="true"] {
+  color: var(--lm-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.adr-hot-note {
+  margin-left: auto;
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+}
+
+.adr-log-stamp {
+  display: grid;
+  gap: 1px;
+}
+
+.adr-log-stamp > time {
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.adr-log-stamp > small {
+  color: var(--lm-muted);
+  font-family: var(--lm-mono);
+  font-size: 12px;
+}
+
+.adr-log-person {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+  text-decoration: none;
+}
+
+a.adr-log-person:hover > span:first-child {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.adr-log-person > small {
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+}
+
+.adr-log-product {
+  display: inline-block;
+  min-width: 140px;
+  max-width: 220px;
+  color: var(--lm-ink-secondary);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.adr-keyword {
+  display: inline-block;
+  min-width: 90px;
+  max-width: 240px;
+  color: var(--lm-ink-secondary);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* ------------------------------------------------------------------ *
+ * 10. 邮件记录与隔离预览
+ * ------------------------------------------------------------------ */
+
+.adr-status-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--lm-line);
+}
+
+.adr-status-filter > nav {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.adr-status-filter button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--lm-line);
+  border-radius: var(--lm-radius-sm);
+  background: var(--lm-surface);
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-medium);
+  transition: border-color var(--lm-dur-control) var(--lm-ease), background-color var(--lm-dur-control) var(--lm-ease);
+}
+
+.adr-status-filter button:hover {
+  border-color: var(--lm-line-strong);
+  color: var(--lm-ink);
+}
+
+.adr-status-filter button[aria-pressed="true"] {
+  border-color: var(--lm-ink);
+  background: var(--lm-soft);
+  color: var(--lm-ink);
+  font-weight: var(--lm-weight-semi);
+}
+
+.adr-status-filter button > b {
+  color: var(--lm-muted);
+  font-family: var(--lm-latin);
+  font-size: 12px;
+  font-weight: var(--lm-weight-semi);
+}
+
+.adr-status-filter button[aria-pressed="true"] > b {
+  color: var(--lm-ink);
+}
+
+.adr-status-filter button[data-tone="bad"] > b {
+  color: var(--lm-danger);
+}
+
+.adr-state-cell {
+  display: grid;
+  gap: 1px;
+}
+
+.adr-state-cell > small {
+  color: var(--lm-muted);
+  font-size: 12px;
+}
+
+.adr-state-cell > small:empty {
+  display: none;
+}
+
+.adr-mail-summary {
+  display: grid;
+  gap: 4px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--lm-line);
+}
+
+.adr-mail-subject {
+  color: var(--lm-ink);
+  font-size: var(--lm-title-sm);
+  font-weight: var(--lm-weight-semi);
+  line-height: var(--lm-leading-title);
+  overflow-wrap: anywhere;
+}
+
+.adr-mailbox {
+  width: 100%;
+  max-width: 640px;
+  overflow: hidden;
+  border: 1px solid var(--lm-line);
+  border-radius: var(--lm-radius-sm);
+  background: var(--lm-surface);
+}
+
+.adr-mailbox > iframe {
+  display: block;
+  width: 100%;
+  height: 420px;
+  min-height: 0;
+  border: 0;
+  background: var(--lm-surface);
+}
+
+/* ------------------------------------------------------------------ *
+ * 11. 断点：1280 / 1081 / 921 / 780 / 680 / 375
+ * ------------------------------------------------------------------ */
+
+@media (max-width: 1280px) {
+  .adr-order-hero-amount .adr-money {
+    font-size: 24px;
+  }
+  .adr-todo-item {
+    padding-right: 12px;
+    padding-left: 14px;
+  }
+}
+
+@media (max-width: 1081px) {
+  .adr-page .adm-page-head h1 {
+    font-size: 22px;
+  }
+  .adr-todo-count {
+    font-size: 22px;
+    min-width: 30px;
+  }
+}
+
+@media (max-width: 921px) {
+  .adr-sheet--orders table {
+    min-width: 840px;
+  }
+  .adr-sheet--customers table {
+    min-width: 900px;
+  }
+  .adr-sheet--reviews table {
+    min-width: 780px;
+  }
+  .adr-sheet--logs table {
+    min-width: 780px;
+  }
+  .adr-sheet--emails table {
+    min-width: 860px;
+  }
+  .adr-sheet--emails th:nth-child(1) {
+    width: 220px;
+  }
+  .adr-sheet--emails .adr-cell-main > strong {
+    max-width: none;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .adr-todo-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .adr-todo-item {
+    border-left: 0;
+    border-top: 1px solid var(--lm-line-subtle);
+  }
+  .adr-todo-item:first-child {
+    border-top: 0;
+  }
+  .adr-todo-item > svg {
+    margin-left: auto;
+  }
+}
+
+@media (max-width: 780px) {
+  .adr-page {
+    gap: var(--lm-space-3);
+  }
+  .adr-page .adm-page-head {
+    align-items: flex-start;
+  }
+  .adr-page .adm-page-actions {
+    width: 100%;
+  }
+  .adr-page .adm-page-actions .adm-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+  .adr-primary-action {
+    flex: 1 1 auto;
+  }
+  .adr-primary-action .adm-btn {
+    width: 100%;
+    justify-content: center;
+  }
+  .adr-form-grid,
+  .adr-facts,
+  .adr-review-context {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .adr-order-hero {
+    flex-direction: column;
+  }
+  .adr-order-hero-amount {
+    justify-items: start;
+    text-align: left;
+  }
+  .adr-trace-day {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .adr-hot-note {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 680px) {
+  .adr-page .adm-drawer .adm-drawer-head {
+    padding: 10px 16px;
+  }
+  .adr-page .adm-drawer .adm-drawer-body {
+    padding: 16px 16px 28px;
+  }
+  .adr-drawer {
+    gap: 20px;
+  }
+  .adr-order-hero {
+    padding: 14px 16px;
+  }
+  .adr-order-hero-amount .adr-money {
+    font-size: 22px;
+  }
+  .adr-section--action {
+    padding: 14px;
+  }
+  .adr-section > .adm-btn {
+    justify-self: stretch;
+    justify-content: center;
+  }
+  .adr-seg {
+    width: 100%;
+  }
+  .adr-seg > button {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+  .adr-page .adm-filters {
+    padding: 12px 14px;
+  }
+  .adr-page .adm-filters .adr-filter-keyword {
+    flex: 1 1 100%;
+  }
+  .adr-page .adm-filters .adr-filter-keyword input {
+    width: 100%;
+    flex: 1 1 auto;
+  }
+  .adr-filter-field {
+    flex: 1 1 auto;
+  }
+  .adr-page .adm-filters .adr-filter-field input[type="date"] {
+    width: 100%;
+    flex: 1 1 auto;
+  }
+  .adr-page .adm-filters > .adm-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+  .adr-conditions {
+    padding: 8px 14px;
+  }
+  .adr-page th,
+  .adr-page td {
+    padding-inline: 12px;
+  }
+  .adr-status-filter {
+    padding: 10px 14px;
+  }
+  .adr-status-filter > nav {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .adr-status-filter button {
+    justify-content: center;
+  }
+  .adr-hot {
+    padding: 9px 14px;
+  }
+  .adr-todo-head,
+  .adr-todo-item {
+    padding-inline: 14px;
+  }
+  .adr-mailbox > iframe {
+    height: 360px;
+  }
+  .adr-review-shots img {
+    width: 82px;
+    height: 82px;
+  }
+  .adr-trace-list > li {
+    grid-template-columns: 56px 10px minmax(0, 1fr);
+    gap: 6px;
+  }
+}
+
+@media (max-width: 375px) {
+  .adr-todo-head h2,
+  .adr-customer-id > strong,
+  .adr-mail-subject {
+    font-size: var(--lm-text-lg);
+  }
+  .adr-todo-count {
+    font-size: 20px;
+    min-width: 26px;
+  }
+  .adr-review-shots img {
+    width: 74px;
+    height: 74px;
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 12. 手机（≤680）：列表表格切换为带字段名的条目
+ *     共享 DataTable 现在给每个 td 写入 data-label，这里只负责排版，
+ *     避免手机端把整张表挤成需要横向滚动的窄条。
+ * ------------------------------------------------------------------ */
+
+@media (max-width: 680px) {
+  .adr-sheet .adm-table-wrap {
+    overflow-x: visible;
+  }
+
+  .adr-sheet .adm-table-wrap table {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    white-space: normal;
+  }
+
+  .adr-sheet .adm-table-wrap tbody {
+    display: block;
+    width: 100%;
+  }
+
+  .adr-sheet .adm-table-wrap thead {
+    display: none;
+  }
+
+  .adr-sheet .adm-table-wrap tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 14px;
+    row-gap: 2px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--lm-line-subtle);
+  }
+
+  .adr-sheet .adm-table-wrap tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .adr-sheet .adm-table-wrap tbody td {
+    display: grid;
+    align-content: start;
+    gap: 1px;
+    height: auto;
+    min-height: 0;
+    padding: 3px 0;
+    border: 0;
+    text-align: left;
+    white-space: normal;
+  }
+
+  .adr-sheet .adm-table-wrap tbody td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--lm-muted);
+    font-size: var(--lm-text-xs);
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+
+  .adr-sheet .adm-table-wrap tbody td:first-child {
+    display: block;
+    grid-column: 1 / -1;
+    padding: 0 0 6px;
+  }
+
+  .adr-sheet .adm-table-wrap tbody td:first-child::before {
+    display: none;
+  }
+
+  .adr-sheet .adm-table-wrap tbody td:last-child {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    grid-column: 1 / -1;
+    gap: 4px 16px;
+    margin-top: 4px;
+    padding-top: 8px;
+    border-top: 1px solid var(--lm-line-subtle);
+  }
+
+  .adr-sheet .adm-table-wrap tbody td:last-child::before {
+    margin-right: 2px;
+  }
+
+  .adr-sheet .adm-table-wrap tbody td:last-child > .adr-row-actions {
+    margin-left: auto;
+  }
+
+  .adr-sheet .adm-table-wrap tbody tr:hover {
+    background: var(--lm-soft);
+  }
+
+  .adr-sheet .adm-table-wrap tbody tr:hover td {
+    background: transparent;
+  }
+
+  .adr-sheet .adm-table-wrap tbody .adm-empty-cell,
+  .adr-sheet .adm-table-wrap tbody .adm-empty-cell:last-child {
+    display: block;
+    grid-column: 1 / -1;
+    padding: 26px 0 !important;
+    border: 0;
+  }
+
+  .adr-sheet .adm-table-wrap tbody .adm-empty-cell::before {
+    display: none;
+  }
+
+  /* 卡片里长内容换行展示，不再用省略号裁掉 */
+  .adr-sheet .adr-cell-main > strong,
+  .adr-sheet .adr-cell-main > small {
+    max-width: none;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  .adr-sheet .adr-mono,
+  .adr-sheet .adr-wrap {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .adr-sheet .adr-log-person > span,
+  .adr-sheet .adr-log-person > small {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .adr-sheet .adr-log-product,
+  .adr-sheet .adr-keyword {
+    min-width: 0;
+    max-width: none;
+  }
+
+  /* 邮件：收件人与订单号各占一整行 */
+  .adr-sheet--emails .adm-table-wrap tbody td:nth-child(2),
+  .adr-sheet--emails .adm-table-wrap tbody td:nth-child(3) {
+    grid-column: 1 / -1;
+  }
+
+  /* 评价：正文独占一行，评分与公开状态并排 */
+  .adr-sheet--reviews .adm-table-wrap tbody td:nth-child(3) {
+    grid-column: 1 / -1;
+  }
+
+  /* 日志没有操作列：末列按普通字段展示；订单号 / 搜索词独占一行 */
+  .adr-sheet--logs .adm-table-wrap tbody td:last-child {
+    display: grid;
+    grid-column: auto;
+    margin-top: 0;
+    padding-top: 3px;
+    border-top: 0;
+  }
+
+  .adr-sheet--logs .adm-table-wrap tbody td:nth-child(5) {
+    grid-column: 1 / -1;
+  }
+
+  .adr-sheet--logs .adm-table-wrap tbody td:last-child::before {
+    margin-right: 0;
+  }
+}

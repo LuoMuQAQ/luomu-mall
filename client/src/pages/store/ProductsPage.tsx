@@ -1,13 +1,15 @@
-import { useState } from "react";
-import type { FormEvent } from "react";
-import { ChevronRight, X } from "lucide-react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import { ArrowRight, ChevronDown, ChevronRight, SlidersHorizontal, X } from "lucide-react";
 import { Link, useSearchParams } from "react-router";
 import { query, useResource } from "../../lib/api";
 import { number } from "../../lib/format";
-import { ProductsGrid } from "./ProductCard";
+import { ProductCard } from "./ProductCard";
+import { QuickShop } from "./HomeQuickShop";
+import type { Pick } from "./HomeQuickShop";
 import { useStore } from "./StoreContext";
 import { Empty, Feedback, Pagination, ResourceState } from "./StoreUI";
-import type { Page, ProductSummary } from "./types";
+import type { Category, Page, ProductSummary } from "./types";
 
 const sorts = [
   ["default", "综合排序"],
@@ -32,6 +34,13 @@ function validateRange(min: number | undefined, max: number | undefined) {
   return "";
 }
 
+/** 浏览器网络错误是英文的，列表里换成能读懂的中文说明；服务端文案原样保留。 */
+function readableError(error: string) {
+  return /failed to fetch|networkerror|load failed|fetch failed/i.test(error)
+    ? "网络连接中断，未能读取商品列表。"
+    : error;
+}
+
 function PriceForm({
   min,
   max,
@@ -54,8 +63,8 @@ function PriceForm({
     if (!problem) apply(nextLow, nextHigh);
   }
   return (
-    <form onSubmit={submit} className="lm-price-form">
-      <span className="lm-filter-label">价格（元）</span>
+    <form onSubmit={submit} className="lm-price-form cat-price-form">
+      <span className="lm-filter-label cat-price-label">价格（元）</span>
       <input
         name="min"
         inputMode="decimal"
@@ -68,7 +77,9 @@ function PriceForm({
           setError("");
         }}
       />
-      <span aria-hidden="true">–</span>
+      <span className="cat-price-dash" aria-hidden="true">
+        –
+      </span>
       <input
         name="max"
         inputMode="decimal"
@@ -90,18 +101,232 @@ function PriceForm({
   );
 }
 
+function CategoryTabs({
+  categories,
+  categoryId,
+  topId,
+  update,
+}: {
+  categories: Category[];
+  categoryId: number | undefined;
+  topId: number | undefined;
+  update: (values: Record<string, string | undefined>) => void;
+}) {
+  const topCategories = categories.filter(({ parentId }) => parentId === null);
+  const subCategories = topId === undefined ? [] : categories.filter(({ parentId }) => parentId === topId);
+  return (
+    <div className="cat-tabs-block">
+      <div className="cat-tabs" role="group" aria-label="一级分类">
+        <button
+          type="button"
+          className="cat-tab"
+          aria-pressed={!categoryId}
+          onClick={() => update({ categoryId: undefined })}
+        >
+          全部
+        </button>
+        {topCategories.map(({ id, name }) => (
+          <button
+            type="button"
+            key={id}
+            className="cat-tab"
+            aria-pressed={topId === id}
+            onClick={() => update({ categoryId: String(id) })}
+          >
+            {name}
+          </button>
+        ))}
+      </div>
+      {topId !== undefined && subCategories.length > 0 && (
+        <div className="cat-tabs cat-tabs-sub" role="group" aria-label="二级分类">
+          <span className="cat-tabs-label" aria-hidden="true">
+            子类
+          </span>
+          <button
+            type="button"
+            className="cat-tab"
+            aria-pressed={categoryId === topId}
+            onClick={() => update({ categoryId: String(topId) })}
+          >
+            全部
+          </button>
+          {subCategories.map(({ id, name }) => (
+            <button
+              type="button"
+              key={id}
+              className="cat-tab"
+              aria-pressed={id === categoryId}
+              onClick={() => update({ categoryId: String(id) })}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FilterFields({
+  categories,
+  categoryId,
+  topId,
+  update,
+  min,
+  max,
+  apply,
+}: {
+  categories: Category[];
+  categoryId: number | undefined;
+  topId: number | undefined;
+  update: (values: Record<string, string | undefined>) => void;
+  min: string;
+  max: string;
+  apply: (min: string, max: string) => void;
+}) {
+  return (
+    <>
+      <CategoryTabs categories={categories} categoryId={categoryId} topId={topId} update={update} />
+      <PriceForm key={JSON.stringify([min, max])} min={min} max={max} apply={apply} />
+    </>
+  );
+}
+
+function FilterDrawer({
+  open,
+  onClose,
+  count,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  count: number | undefined;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (open && !dialog.open) dialog.showModal();
+    if (!open && dialog.open) dialog.close();
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [open]);
+  return (
+    <dialog
+      ref={ref}
+      className="cat-drawer"
+      aria-label="筛选与排序"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      {open && (
+        <div className="cat-drawer-panel">
+          <header className="cat-drawer-head">
+            <h2>筛选商品</h2>
+            <button type="button" className="lm-icon-btn" aria-label="关闭筛选" onClick={onClose}>
+              <X size={19} aria-hidden="true" />
+            </button>
+          </header>
+          <div className="cat-drawer-body">{children}</div>
+          <div className="cat-drawer-foot">
+            <button type="button" className="lm-btn primary" onClick={onClose}>
+              查看{typeof count === "number" ? ` ${number(count)} ` : ""}件商品
+            </button>
+          </div>
+        </div>
+      )}
+    </dialog>
+  );
+}
+
+function ResultCount({
+  products,
+  priceError,
+  page,
+}: {
+  products: ReturnType<typeof useResource<Page<ProductSummary>>>;
+  priceError: string;
+  page: number;
+}) {
+  if (priceError) return null;
+  if (products.data) {
+    return (
+      <span className="cat-count" role="status">
+        共 <strong>{number(products.data.total)}</strong> 件商品
+        {products.refreshing && <span className="cat-count-note">正在更新…</span>}
+        {products.stale && products.error && <span className="cat-count-note">当前显示上次结果</span>}
+        {!products.refreshing && !products.stale && products.data.totalPages > 1 && (
+          <span className="cat-count-note">
+            第 {number(page)} / {number(products.data.totalPages)} 页
+          </span>
+        )}
+      </span>
+    );
+  }
+  if (products.error) return <span className="cat-count">数量暂不可用</span>;
+  return <span className="cat-count">正在载入…</span>;
+}
+
+function CatalogSkeleton() {
+  return (
+    <>
+      <p className="cat-loading-note" role="status">
+        正在加载商品…
+      </p>
+      <div className="lm-grid cat-skeleton" aria-hidden="true">
+        {Array.from({ length: 8 }, (_, index) => (
+          <div className="cat-sk-card" key={index}>
+            <span className="cat-sk-tile" />
+            <span className="cat-sk-line" />
+            <span className="cat-sk-line is-short" />
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function CatalogError({ error, retry }: { error: string; retry: () => void }) {
+  return (
+    <div className="cat-error" role="alert">
+      <div className="cat-error-copy">
+        <strong>商品没有加载出来</strong>
+        <p>{readableError(error)}</p>
+        <p className="cat-error-hint">请先检查网络后重试；如果持续失败，可以稍后再来或先返回首页。</p>
+      </div>
+      <button type="button" className="lm-btn" onClick={retry}>
+        重新加载
+      </button>
+    </div>
+  );
+}
+
 export function ProductsPage() {
   const [params, setParams] = useSearchParams();
   const { categories, categoryResource } = useStore();
+  const [quick, setQuick] = useState<Pick | null>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
   const keyword = params.get("keyword")?.trim().slice(0, 160) || "";
   const topic = params.get("topic") === "desk" ? "desk" : undefined;
   const rawCategoryId = Number(params.get("categoryId"));
   const categoryId = Number.isSafeInteger(rawCategoryId) && rawCategoryId > 0 ? rawCategoryId : undefined;
   const activeCategory = categories.find(({ id }) => id === categoryId);
   const topId = activeCategory?.parentId ?? categoryId;
-  const topCategories = categories.filter(({ parentId }) => parentId === null);
-  const subCategories =
-    topId === undefined ? [] : categories.filter(({ parentId }) => parentId === topId);
+  const parentCategory = activeCategory?.parentId
+    ? categories.find(({ id }) => id === activeCategory.parentId)
+    : undefined;
   const min = params.get("minPrice") ?? "";
   const max = params.get("maxPrice") ?? "";
   const minPriceCents = readCents(min);
@@ -142,10 +367,12 @@ export function ProductsPage() {
 
   const priceApplied = !priceError && (min !== "" || max !== "");
   const appliedCount =
-    (keyword ? 1 : 0) +
-    (topic ? 1 : 0) +
-    (categoryId !== undefined ? 1 : 0) +
-    (priceApplied ? 1 : 0);
+    (keyword ? 1 : 0) + (categoryId !== undefined ? 1 : 0) + (priceApplied ? 1 : 0);
+  // 分类本身已经由标题与当前分类页签表达；只有和别的条件同时存在、或分类读取失败时
+  // 才补一枚可移除的标签，避免正常分类页出现标题、页签、标签三处重复。
+  const categoryUnknown = categoryId !== undefined && !categoryResource.loading && activeCategory === undefined;
+  const showCategoryChip = categoryId !== undefined && (categoryUnknown || appliedCount > 1);
+  const chipCount = (showCategoryChip ? 1 : 0) + (keyword ? 1 : 0) + (priceApplied ? 1 : 0);
   const priceLabel = priceApplied
     ? min && max
       ? `¥${min} – ¥${max}`
@@ -153,7 +380,43 @@ export function ProductsPage() {
         ? `¥${min} 起`
         : `¥${max} 以内`
     : "";
-  const headingTitle = activeCategory?.name ?? (topic === "desk" ? "书桌好物" : "全部商品");
+  const headingTitle =
+    activeCategory?.name ??
+    (topic === "desk"
+      ? "书桌好物"
+      : categoryId !== undefined
+        ? "分类商品"
+        : keyword
+          ? `搜索「${keyword}」`
+          : "全部商品");
+  const kicker = keyword ? "落木 · 搜索" : categoryId !== undefined ? "落木 · 分类" : "落木 · 目录";
+  const lead =
+    keyword
+      ? "在全部商品中按关键词检索的结果。"
+      : categoryId !== undefined
+        ? activeCategory
+          ? "该分类下的全部在售商品。"
+          : categoryResource.loading
+            ? "正在读取所选分类。"
+            : "所选分类暂不可用，可清除分类后继续浏览。"
+        : "按分类、价格与排序浏览全部在售商品。";
+  const crumbs: { label: string; to?: string }[] = [{ label: "首页", to: "/" }];
+  if (topic) {
+    crumbs.push({ label: "全部商品", to: "/products" }, { label: "书桌好物" });
+  } else if (activeCategory) {
+    crumbs.push({ label: "全部商品", to: "/products" });
+    if (parentCategory) {
+      crumbs.push({ label: parentCategory.name, to: `/products?categoryId=${parentCategory.id}` });
+    }
+    crumbs.push({ label: activeCategory.name });
+  } else if (categoryId !== undefined) {
+    crumbs.push({ label: "全部商品", to: "/products" }, { label: "分类" });
+  } else if (keyword) {
+    crumbs.push({ label: "全部商品", to: "/products" }, { label: "搜索" });
+  } else {
+    crumbs.push({ label: "全部商品" });
+  }
+
   function clearAll() {
     update({
       keyword: undefined,
@@ -169,93 +432,86 @@ export function ProductsPage() {
     else update({ categoryId: undefined });
   }
 
+  const filterFields = (
+    <FilterFields
+      categories={categories}
+      categoryId={categoryId}
+      topId={topId}
+      update={update}
+      min={min}
+      max={max}
+      apply={(minPrice, maxPrice) => update({ minPrice, maxPrice })}
+    />
+  );
+
   return (
     <div className="lm-container lm-page lm-catalog">
-      <nav className="lm-breadcrumb" aria-label="面包屑导航">
-        <Link to="/">首页</Link>
-        <ChevronRight size={14} aria-hidden="true" />
-        <span aria-current="page">{headingTitle}</span>
+      <nav className="lm-breadcrumb cat-breadcrumb" aria-label="面包屑导航">
+        {crumbs.map((crumb, index) => (
+          <Fragment key={`${crumb.label}-${index}`}>
+            {index > 0 && <ChevronRight size={13} aria-hidden="true" />}
+            {crumb.to ? (
+              <Link to={crumb.to}>{crumb.label}</Link>
+            ) : (
+              <span aria-current={index === crumbs.length - 1 ? "page" : undefined}>{crumb.label}</span>
+            )}
+          </Fragment>
+        ))}
       </nav>
 
-      <header className="lm-page-head">
-        <h1>{headingTitle}</h1>
-        {!priceError &&
-          (products.refreshing ? (
-            <span className="lm-result-count" role="status">
-              <span className="lm-refresh-note">正在更新…</span>
-            </span>
-          ) : products.stale && products.error ? (
-            <span className="lm-result-count" role="status">
-              当前显示上次结果
-            </span>
-          ) : (
-            products.data && (
-              <span className="lm-result-count" role="status">
-                共 {number(products.data.total)} 件商品
-              </span>
-            )
-          ))}
-      </header>
+      {topic ? (
+        <section className="cat-topic" aria-labelledby="cat-topic-title">
+          <div className="cat-topic-copy">
+            <p className="cat-kicker">落木 · 书桌专题</p>
+            <h1 id="cat-topic-title">书桌好物</h1>
+            <p className="cat-topic-lead">一盏灯，几件常用的器物，留一方安静的桌面。</p>
+            <div className="cat-topic-foot">
+              <ResultCount products={products} priceError={priceError} page={page} />
+              <Link className="cat-topic-exit" to="/products">
+                浏览全部商品 <ArrowRight size={15} aria-hidden="true" />
+              </Link>
+            </div>
+          </div>
+          <div
+            className="cat-topic-media"
+            role="img"
+            aria-label="日光下的原木书桌，放着台灯、花器、书本与键盘"
+          />
+        </section>
+      ) : (
+        <header className="cat-head">
+          <div className="cat-head-main">
+            <p className="cat-kicker">{kicker}</p>
+            <h1>{headingTitle}</h1>
+            <p className="cat-lead">{lead}</p>
+          </div>
+          <ResultCount products={products} priceError={priceError} page={page} />
+        </header>
+      )}
 
-      <section className="lm-filter-panel" aria-label="商品筛选条件">
+      <section className="cat-toolbar" aria-label="筛选与排序">
         <ResourceState {...categoryResource} retry={categoryResource.reload} />
-        <div className="lm-filter-row lm-filter-tabs" role="group" aria-label="一级分类">
+        <div className="cat-bar">
+          {filterFields}
           <button
             type="button"
-            className="lm-filter-tab"
-            aria-pressed={!categoryId}
-            onClick={() => update({ categoryId: undefined })}
+            className="cat-filter-trigger"
+            aria-haspopup="dialog"
+            aria-expanded={filterOpen}
+            onClick={() => setFilterOpen(true)}
           >
-            全部
+            <SlidersHorizontal size={16} aria-hidden="true" />
+            筛选
+            {appliedCount > 0 && <span className="cat-filter-badge">{appliedCount}</span>}
           </button>
-          {topCategories.map(({ id, name }) => (
-            <button
-              type="button"
-              key={id}
-              className="lm-filter-tab"
-              aria-pressed={topId === id}
-              onClick={() => update({ categoryId: String(id) })}
-            >
-              {name}
-            </button>
-          ))}
-        </div>
-
-        {subCategories.length > 0 && (
-          <div className="lm-filter-row lm-filter-tabs" role="group" aria-label="二级分类">
-            <button
-              type="button"
-              className="lm-filter-tab"
-              aria-pressed={categoryId === topId}
-              onClick={() => update({ categoryId: String(topId) })}
-            >
-              全部子类
-            </button>
-            {subCategories.map(({ id, name }) => (
-              <button
-                type="button"
-                key={id}
-                className="lm-filter-tab"
-                aria-pressed={id === categoryId}
-                onClick={() => update({ categoryId: String(id) })}
-              >
-                {name}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="lm-filter-bottom">
-          <PriceForm
-            key={JSON.stringify([min, max])}
-            min={min}
-            max={max}
-            apply={(minPrice, maxPrice) => update({ minPrice, maxPrice })}
-          />
-
-          <label className="lm-sort-select">
-            <span className="lm-filter-label">排序</span>
+          <label className="cat-sort">
+            <span className="cat-sort-prefix" aria-hidden="true">
+              排序
+            </span>
+            <span className="cat-sort-value">{sorts.find(([value]) => value === sort)?.[1]}</span>
+            <ChevronDown size={15} aria-hidden="true" />
             <select
+              aria-label="排序方式"
               value={sort}
               onChange={(event) =>
                 update({ sort: event.target.value === "default" ? undefined : event.target.value })
@@ -270,57 +526,46 @@ export function ProductsPage() {
           </label>
         </div>
 
-        <Feedback error={priceError} />
-
-        {appliedCount > 0 && (
-          <div className="lm-applied-filters" aria-label="已用筛选">
-            <span className="lm-filter-label">已用筛选</span>
-            {topic === "desk" && (
+        {chipCount > 0 && (
+          <div className="cat-applied" aria-label="已用筛选">
+            <span className="cat-applied-label" aria-hidden="true">
+              已选
+            </span>
+            {showCategoryChip && (
               <button
                 type="button"
-                className="lm-pill lm-applied-pill"
-                aria-label="清除专题 书桌好物"
-                onClick={() => update({ topic: undefined })}
+                className="cat-chip"
+                aria-label={`清除分类 ${activeCategory?.name ?? "所选分类"}`}
+                onClick={clearCategory}
               >
-                <span>专题「书桌好物」</span>
-                <X size={14} aria-hidden="true" />
+                <span>{activeCategory?.name ?? "所选分类"}</span>
+                <X size={13} aria-hidden="true" />
               </button>
             )}
             {keyword && (
               <button
                 type="button"
-                className="lm-pill lm-applied-pill"
+                className="cat-chip"
                 aria-label={`清除关键词 ${keyword}`}
                 onClick={() => update({ keyword: undefined })}
               >
                 <span>搜索「{keyword}」</span>
-                <X size={14} aria-hidden="true" />
-              </button>
-            )}
-            {categoryId !== undefined && activeCategory && (
-              <button
-                type="button"
-                className="lm-pill lm-applied-pill"
-                aria-label={`清除分类 ${activeCategory.name}`}
-                onClick={clearCategory}
-              >
-                <span>{activeCategory.name}</span>
-                <X size={14} aria-hidden="true" />
+                <X size={13} aria-hidden="true" />
               </button>
             )}
             {priceApplied && (
               <button
                 type="button"
-                className="lm-pill lm-applied-pill"
+                className="cat-chip"
                 aria-label={`清除价格条件 ${priceLabel}`}
                 onClick={() => update({ minPrice: undefined, maxPrice: undefined })}
               >
                 <span>{priceLabel}</span>
-                <X size={14} aria-hidden="true" />
+                <X size={13} aria-hidden="true" />
               </button>
             )}
             {appliedCount > 1 && (
-              <button type="button" className="lm-text-btn lm-clear-all" onClick={clearAll}>
+              <button type="button" className="lm-text-btn cat-clear-all" onClick={clearAll}>
                 清除全部
               </button>
             )}
@@ -328,24 +573,17 @@ export function ProductsPage() {
         )}
       </section>
 
-      <div className="lm-results-region" aria-busy={products.refreshing || undefined}>
-        {products.refreshing && (
-          <p className="lm-refresh-banner" role="status">
-            正在更新商品列表…
-          </p>
-        )}
-        {products.error && products.data && products.stale ? (
-          <div className="lm-stale-banner" role="alert">
-            <div className="lm-stale-copy">
+      <div className="cat-results lm-results-region" aria-busy={products.refreshing || undefined}>
+        {products.error && products.data && products.stale && (
+          <div className="cat-stale" role="alert">
+            <div className="cat-stale-copy">
               <strong>当前显示上次结果</strong>
-              <span>{products.error}</span>
+              <span>{readableError(products.error)}</span>
             </div>
             <button type="button" className="lm-btn compact" onClick={products.reload}>
               重试
             </button>
           </div>
-        ) : (
-          <ResourceState loading={products.loading} error={products.error} retry={products.reload} />
         )}
         {priceError ? (
           <Empty title="价格条件有误">
@@ -358,9 +596,22 @@ export function ProductsPage() {
               清除价格条件
             </button>
           </Empty>
+        ) : products.loading && !products.data ? (
+          <CatalogSkeleton />
+        ) : products.error && !products.data ? (
+          <CatalogError error={products.error} retry={products.reload} />
         ) : products.data?.items.length ? (
           <div className={products.stale && !products.refreshing ? "lm-grid-stale" : undefined}>
-            <ProductsGrid products={products.data.items} />
+            <div className="lm-grid cat-grid">
+              {products.data.items.map((product, index) => (
+                <ProductCard
+                  key={product.id}
+                  product={product}
+                  eager={index < 4}
+                  onQuickShop={(id) => setQuick({ id })}
+                />
+              ))}
+            </div>
           </div>
         ) : (
           products.data &&
@@ -368,7 +619,10 @@ export function ProductsPage() {
           !products.stale &&
           !products.refreshing && (
             <Empty title="未找到匹配商品">
-              <p>当前条件没有匹配的商品，可以放宽价格、清除某个条件，或换个关键词重新搜索。</p>
+              <p>
+                {keyword ? `没有找到与「${keyword}」匹配的商品。` : "当前条件没有匹配的商品。"}
+                可以放宽价格、清除某个条件，或换个关键词重新搜索。
+              </p>
               <div className="lm-actions">
                 {keyword && (
                   <button type="button" className="lm-btn" onClick={() => update({ keyword: undefined })}>
@@ -403,6 +657,28 @@ export function ProductsPage() {
           onChange={(value) => update({ page: value > 1 ? String(value) : undefined })}
         />
       )}
+
+      <FilterDrawer
+        open={filterOpen}
+        onClose={() => setFilterOpen(false)}
+        count={products.data?.total}
+      >
+        {filterFields}
+        {appliedCount > 0 && (
+          <button
+            type="button"
+            className="lm-text-btn cat-drawer-clear"
+            onClick={() => {
+              clearAll();
+              setFilterOpen(false);
+            }}
+          >
+            清除全部条件
+          </button>
+        )}
+      </FilterDrawer>
+
+      {quick && <QuickShop key={quick.id} pick={quick} onClose={() => setQuick(null)} />}
     </div>
   );
 }

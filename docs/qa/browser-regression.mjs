@@ -416,7 +416,7 @@ async function backToCartAndReturn(page) {
   await page.waitForURL((url) => url.pathname === "/cart");
   // URL 变化早于 React 提交路由：必须等购物袋页面的可见标志出现，确认结算界面已卸载，
   // 再执行浏览器返回；否则 goBack 可能在路由仍是 /checkout 时触发，返回后停留在结算页。
-  await page.locator('h1:has-text("购物车")').waitFor({ state: "visible", timeout: 20_000 });
+  await page.locator('h1:has-text("购物袋")').waitFor({ state: "visible", timeout: 20_000 });
   await cartLoaded;
   await waitFor(
     async () => (await page.locator(".lm-checkout-page").count()) === 0,
@@ -640,9 +640,25 @@ async function loginViaUi(page, user, redirect = "/") {
   await submitLogin(page, user);
 }
 
+/** 页头账户控件：匿名时是「账户与订单」图标，登录后是昵称 + 「展开账户菜单」。 */
+async function openAccountMenu(page) {
+  const trigger = page
+    .locator('button[aria-label="账户与订单"], button[aria-label="展开账户菜单"]')
+    .first();
+  await trigger.click();
+  await page.locator(".lm-popover").waitFor({ state: "visible", timeout: 10_000 });
+}
+
+/** 从页头账户菜单进入我的订单；首页不渲染独立的订单快捷链接。 */
+async function goToOrders(page) {
+  await openAccountMenu(page);
+  await page.locator('.lm-popover a[href="/orders"]').click();
+}
+
 async function loginViaHeader(page, user) {
   // SPA 登录：保留同标签页内旧结算实例仍挂起的请求及其回调。
-  await page.locator(".lm-auth-group a[href=\"/login\"]").click();
+  await openAccountMenu(page);
+  await page.locator('.lm-popover a[href="/login"]').click();
   await page.waitForURL((url) => url.pathname === "/login", { timeout: 15_000 });
   await submitLogin(page, user);
 }
@@ -668,10 +684,12 @@ async function switchAccount(page, from, to) {
 }
 
 async function logoutViaUi(page) {
-  await page.locator('button[aria-label="展开账户菜单"]').click();
+  await openAccountMenu(page);
   await page.locator('.lm-popover button:has-text("退出登录")').click();
   await page.waitForURL((url) => url.pathname === "/", { timeout: 15_000 });
-  await page.locator(".lm-auth-group").waitFor({ state: "visible", timeout: 15_000 });
+  await page
+    .locator('button[aria-label="账户与订单"]')
+    .waitFor({ state: "visible", timeout: 15_000 });
 }
 
 async function addCartItem(cookie, skuId, quantity) {
@@ -1398,7 +1416,7 @@ async function main() {
     await loginViaHeader(page, userB);
     const meB = await pageUser(page);
     assert(meB.status === 200 && meB.data.id === userB.id, "登录后 /auth/me 应为账户 B");
-    await page.locator(".lm-tool-link[href=\"/orders\"]").click();
+    await goToOrders(page);
     await page.waitForURL((url) => url.pathname === "/orders", { timeout: 15_000 });
     await page.locator("h1:has-text('我的订单')").waitFor({ state: "visible", timeout: 20_000 });
     const recordA = await pendingRecord(page, userA.id, key);
@@ -1635,7 +1653,7 @@ async function main() {
       `旧 401 不得把账户 B 推到登录页，实际 ${page.url()}`,
     );
 
-    await page.locator('.lm-tool-link[href="/orders"]').click();
+    await goToOrders(page);
     await page.waitForURL((url) => url.pathname === "/orders", { timeout: 15_000 });
     await page.locator("h1:has-text('我的订单')").waitFor({ state: "visible", timeout: 20_000 });
     const ordersResponse = await page.evaluate(async () => {
@@ -1725,7 +1743,7 @@ async function main() {
     );
     assert(signouts.length === 0, `旧购物袋 401 不得派发全局退出，实际 ${signouts.length} 次`);
     assert(new URL(page.url()).pathname === "/", "旧购物袋 401 不得触发额外跳转");
-    await page.locator('.lm-tool-link[href="/orders"]').click();
+    await goToOrders(page);
     await page.waitForURL((url) => url.pathname === "/orders", { timeout: 15_000 });
     await page.locator("h1:has-text('我的订单')").waitFor({ state: "visible", timeout: 20_000 });
     const ordersResponse = await page.evaluate(async () => {
@@ -1834,7 +1852,7 @@ async function main() {
       new URL(page.url()).pathname === "/",
       `查询触发的旧 401 不得把账户 B 推到登录页，实际 ${page.url()}`,
     );
-    await page.locator('.lm-tool-link[href="/orders"]').click();
+    await goToOrders(page);
     await page.waitForURL((url) => url.pathname === "/orders", { timeout: 15_000 });
     await page.locator("h1:has-text('我的订单')").waitFor({ state: "visible", timeout: 20_000 });
     const ordersResponse = await page.evaluate(async () => {
@@ -2031,7 +2049,7 @@ async function main() {
       );
       assert(new URL(page.url()).pathname === `/orders/${orderNo}`, "购物袋刷新失败不得离开订单页");
       assert(orderPostCount() === postsBefore + 1, "本场景应只有一次下单 POST");
-      await page.locator('.lm-tool-link[href="/orders"]').click();
+      await goToOrders(page);
       await page.waitForURL((url) => url.pathname === "/orders", { timeout: 15_000 });
       await page.locator("h1:has-text('我的订单')").waitFor({ state: "visible", timeout: 20_000 });
       const ordersResponse = await page.evaluate(async () => {
@@ -2295,7 +2313,7 @@ async function main() {
     try {
       await loginViaUi(blockedPage, userA);
       await blockedPage.goto(`${WEB}/products/${skus.storageBlocked.productId}`);
-      const buyNow = blockedPage.locator('button:has-text("立即购买")');
+      const buyNow = blockedPage.locator('button:has-text("立即购买"):visible').first();
       await buyNow.waitFor({ state: "visible", timeout: 20_000 });
       await waitFor(() => buyNow.isEnabled(), "立即购买可用", 20_000);
       await buyNow.click();
@@ -2390,7 +2408,7 @@ async function main() {
       (entry) => entry.path === "/api/orders" && entry.method === "POST",
     ).length;
     await page.goto(`${WEB}/products/${skus.buyNow.productId}`);
-    const buyNow = page.locator('button:has-text("立即购买")');
+    const buyNow = page.locator('button:has-text("立即购买"):visible').first();
     await buyNow.waitFor({ state: "visible", timeout: 20_000 });
     await waitFor(() => buyNow.isEnabled(), "立即购买可用", 20_000);
     await buyNow.click();

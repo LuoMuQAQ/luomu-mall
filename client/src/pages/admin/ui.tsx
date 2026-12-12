@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { ArrowDownToLine, ChevronLeft, ChevronRight, X } from "lucide-react";
+import { ArrowDownToLine, ChevronLeft, ChevronRight, LoaderCircle, TriangleAlert, X } from "lucide-react";
 import type { Page } from "../../lib/api";
 import {
   memberTier,
@@ -54,13 +54,15 @@ const labels: Record<string, string> = {
   ...mailStatuses,
   ...tiers,
   ACTIVE: "正常",
+  ENABLED: "已启用",
+  SUSPENDED: "已停用",
   DISABLED: "已禁用",
   VISIBLE: "公开",
   HIDDEN: "已隐藏",
 };
 
 export function Badge({ value }: { value: string }) {
-  const tone = ["ON_SALE", "COMPLETED", "ACTIVE", "SENT", "VISIBLE"].includes(value)
+  const tone = ["ON_SALE", "COMPLETED", "ACTIVE", "ENABLED", "SENT", "VISIBLE"].includes(value)
     ? "good"
     : ["PENDING_PAYMENT", "PAID", "DRAFT", "GOLD"].includes(value)
       ? "wait"
@@ -78,19 +80,23 @@ export function Badge({ value }: { value: string }) {
 export function PageHead({
   title,
   description,
+  meta,
   action,
 }: {
   title: string;
-  description: string;
+  description?: string;
+  /** 用数据补充页面状态（数量、口径），替代重复解释页面用途的副标题。 */
+  meta?: ReactNode;
   action?: ReactNode;
 }) {
   return (
     <header className="adm-page-head">
-      <div>
+      <div className="adm-page-head-main">
         <h1>{title}</h1>
-        <p>{description}</p>
+        {meta && <p className="adm-page-meta">{meta}</p>}
+        {description && <p>{description}</p>}
       </div>
-      {action}
+      {action && <div className="adm-page-actions">{action}</div>}
     </header>
   );
 }
@@ -98,7 +104,7 @@ export function PageHead({
 export function ExportLink({ href }: { href: string }) {
   return (
     <a className="adm-btn" href={"/api" + href} download>
-      <ArrowDownToLine size={15} aria-hidden="true" /> 导出 CSV
+      <ArrowDownToLine size={15} strokeWidth={1.7} aria-hidden="true" /> 导出 CSV
     </a>
   );
 }
@@ -116,16 +122,20 @@ export function Progress({
 }) {
   if (loading) {
     return (
-      <div className="adm-surface adm-state" role="status">
-        <span className="adm-bar" />
-        正在载入…
+      <div className="adm-surface adm-state" role="status" aria-live="polite">
+        <LoaderCircle className="adc-spin" size={18} strokeWidth={1.7} aria-hidden="true" />
+        <span>正在载入…</span>
       </div>
     );
   }
   if (error) {
+    const readable = /failed to fetch|networkerror|load failed|network request failed/i.test(error)
+      ? "网络连接失败，请检查网络后重试。"
+      : error;
     return (
       <div className="adm-surface adm-state" role="alert">
-        <p>{error}</p>
+        <TriangleAlert size={18} strokeWidth={1.7} aria-hidden="true" />
+        <p>{readable}</p>
         {retry && (
           <button type="button" className="adm-btn" onClick={retry}>
             重试
@@ -166,7 +176,7 @@ export function DataTable({
   body: ReactNode[][];
   /** Per-column alignment; numeric money / quantity / percent columns should be "right". */
   align?: readonly ColumnAlign[];
-  empty?: string;
+  empty?: ReactNode;
 }) {
   const alignClass = (key: number) =>
     align?.[key] === "right" ? "adm-align-right" : align?.[key] === "center" ? "adm-align-center" : undefined;
@@ -187,7 +197,7 @@ export function DataTable({
             body.map((row, index) => (
               <tr key={index}>
                 {row.map((cell, key) => (
-                  <td key={key} className={alignClass(key)}>
+                  <td key={key} className={alignClass(key)} data-label={headers[key]}>
                     {cell}
                   </td>
                 ))}
@@ -224,10 +234,10 @@ export function Paging({
           disabled={result.page <= 1}
           onClick={() => setPage(result.page - 1)}
         >
-          <ChevronLeft size={16} />
+          <ChevronLeft size={16} strokeWidth={1.7} />
         </button>
         <span>
-          {number(result.page)} / {number(Math.max(1, result.totalPages))}
+          第 {number(result.page)} 页 / 共 {number(Math.max(1, result.totalPages))} 页
         </span>
         <button
           type="button"
@@ -236,7 +246,7 @@ export function Paging({
           disabled={result.page >= result.totalPages}
           onClick={() => setPage(result.page + 1)}
         >
-          <ChevronRight size={16} />
+          <ChevronRight size={16} strokeWidth={1.7} />
         </button>
       </div>
     </div>
@@ -245,10 +255,15 @@ export function Paging({
 
 export function Drawer({
   title,
+  subtitle,
+  size,
   close,
   children,
 }: {
   title: string;
+  subtitle?: ReactNode;
+  /** sm = 480px 简单表单 · lg = 840px 复杂商品编辑；不传保持原有 720px。 */
+  size?: "sm" | "md" | "lg";
   close: () => void;
   children: ReactNode;
 }) {
@@ -261,7 +276,7 @@ export function Drawer({
   return (
     <dialog
       ref={ref}
-      className="adm-drawer"
+      className={size ? `adm-drawer adm-drawer--${size}` : "adm-drawer"}
       aria-label={title}
       onCancel={(event) => {
         event.preventDefault();
@@ -269,9 +284,12 @@ export function Drawer({
       }}
     >
       <header className="adm-drawer-head">
-        <h2>{title}</h2>
+        <div className="adm-drawer-heading">
+          <h2>{title}</h2>
+          {subtitle && <p className="adm-drawer-sub">{subtitle}</p>}
+        </div>
         <button type="button" className="adm-icon-btn" aria-label="关闭抽屉" onClick={close}>
-          <X size={19} />
+          <X size={19} strokeWidth={1.7} />
         </button>
       </header>
       <div className="adm-drawer-body">{children}</div>
@@ -282,9 +300,11 @@ export function Drawer({
 export function FilterForm({
   children,
   apply,
+  submitLabel = "筛选",
 }: {
   children: ReactNode;
   apply: (values: Record<string, string>) => void;
+  submitLabel?: string;
 }) {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -298,7 +318,7 @@ export function FilterForm({
     <form className="adm-filters" onSubmit={submit}>
       {children}
       <button className="adm-btn compact" type="submit">
-        筛选
+        {submitLabel}
       </button>
     </form>
   );

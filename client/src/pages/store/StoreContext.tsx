@@ -5,7 +5,7 @@ import { api, ApiError, message, query, useResource } from "../../lib/api";
 import type { Resource } from "../../lib/api";
 import { resolveCartRefresh } from "../../lib/sessionScope";
 import type { CartRefreshScope } from "../../lib/sessionScope";
-import type { CartItem, Category, Coupon, Favorite, Page, ProductSummary, User } from "./types";
+import type { CartItem, Category, Coupon, Favorite, User } from "./types";
 
 interface StoreState {
   user: User | null;
@@ -25,7 +25,6 @@ interface StoreState {
   logout: () => Promise<void>;
   loginHref: string;
   categories: Category[];
-  categoryCounts: Readonly<Record<number, number>>;
   coupons: Coupon[];
   categoryResource: Resource<Category[]>;
   couponResource: Resource<Coupon[]>;
@@ -48,7 +47,6 @@ function useStoreState(): StoreState {
   const loginHref = "/login" + query({ redirect: location.pathname + location.search + location.hash });
   const categoryResource = useResource<Category[]>("/catalog/categories");
   const couponResource = useResource<Coupon[]>("/catalog/coupons/available");
-  const catalogIndex = useResource<Page<ProductSummary>>("/catalog/products?pageSize=100");
 
   const isSessionCurrent = useCallback((generation: number) => generation === session.current, []);
 
@@ -186,14 +184,6 @@ function useStoreState(): StoreState {
   }
 
   const categories = categoryResource.data ?? [];
-  const categoryCounts: Record<number, number> = {};
-  if (catalogIndex.data) {
-    const parentOf = new Map<number, number | null>(categories.map((c) => [c.id, c.parentId]));
-    for (const product of catalogIndex.data.items) {
-      const topId = parentOf.get(product.categoryId) ?? product.categoryId;
-      categoryCounts[topId] = (categoryCounts[topId] ?? 0) + 1;
-    }
-  }
 
   return {
     user,
@@ -211,7 +201,6 @@ function useStoreState(): StoreState {
     logout,
     loginHref,
     categories,
-    categoryCounts,
     coupons: couponResource.data ?? [],
     categoryResource,
     couponResource,

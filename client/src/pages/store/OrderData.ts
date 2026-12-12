@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, message } from "../../lib/api";
+import { number } from "../../lib/format";
 import type { Address, OrderStatus } from "./types";
 
 interface OrderHeader {
@@ -69,6 +70,29 @@ export function paymentDeadline(order: OrderHeader): number {
 
 export function orderAmountLabel(order: OrderHeader): string {
   return order.paidAt ? "实付金额" : order.status === "CANCELLED" ? "订单金额" : "应付金额";
+}
+
+/**
+ * 订单详情第一屏要回答「下一步做什么」：
+ * 文案只描述当前状态之后会发生的事，不承诺时效，也不虚构优惠。
+ */
+export const orderNextSteps: Record<OrderStatus, string> = {
+  PENDING_PAYMENT: "在倒计时结束前完成模拟付款，商家随后开始备货。",
+  PAID: "等待商家发货，发货后可在此页查看物流并确认收货。",
+  SHIPPED: "收到商品后确认收货，即可评价本订单中的商品。",
+  COMPLETED: "订单已完成，可继续评价未评价的商品。",
+  CANCELLED: "订单已关闭，如需购买请重新下单。",
+};
+
+/** 已完成订单里还有几件商品没有评价；其它状态下恒为 0。 */
+export function unreviewedCount(order: Pick<OrderHeader, "status"> & { items: OrderItem[] }) {
+  return order.status === "COMPLETED" ? order.items.filter((item) => !item.isReviewed).length : 0;
+}
+
+/** 列表与详情共用的「共 N 件商品」描述，避免各处口径不一致。 */
+export function orderItemSummary(itemCount: number | string | null): string {
+  const count = Number(itemCount);
+  return `共 ${number(Number.isFinite(count) ? count : 0)} 件商品`;
 }
 
 export function useOrderClock(deadline: number): number {

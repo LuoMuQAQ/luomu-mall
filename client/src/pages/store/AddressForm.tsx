@@ -9,6 +9,7 @@ const regionFields = [
   { name: "district", label: "区 / 县", autoComplete: "shipping address-level3" },
 ] as const;
 
+/** 新增与编辑共用一张表单；保存失败留在弹窗内说明原因，成功后由调用方刷新列表。 */
 export function AddressForm({
   address,
   onSave,
@@ -53,9 +54,12 @@ export function AddressForm({
         if (!action.busy) onClose();
       }}
     >
-      <form className="lm-address-form" onSubmit={submit}>
+      <form className="acc-addr-form" onSubmit={submit}>
+        <p className="acc-note">
+          收货人、电话与详细地址会随订单保存为快照，之后的修改不会影响已有订单。
+        </p>
         <Feedback error={action.error} />
-        <div className="lm-form-row cols-2">
+        <div className="acc-form-row is-2">
           <label className="lm-field">
             收货人
             <input
@@ -72,6 +76,7 @@ export function AddressForm({
             <input
               name="phone"
               type="tel"
+              inputMode="tel"
               autoComplete="shipping tel"
               required
               minLength={5}
@@ -81,7 +86,7 @@ export function AddressForm({
             />
           </label>
         </div>
-        <div className="lm-form-row cols-3">
+        <div className="acc-form-row is-3">
           {regionFields.map(({ name, label, autoComplete }) => (
             <label key={name} className="lm-field">
               {label}
@@ -106,18 +111,22 @@ export function AddressForm({
             maxLength={255}
             disabled={action.busy}
             defaultValue={address?.detail}
+            placeholder="街道、门牌号、楼层与房间号"
           />
         </label>
-        <label className="lm-check-row">
+        <label className="lm-check-row acc-addr-default">
           <input
             type="checkbox"
             name="isDefault"
             disabled={action.busy || Boolean(address?.isDefault)}
             defaultChecked={Boolean(address?.isDefault)}
           />
-          <span>{address?.isDefault ? "当前为默认收货地址" : "设为默认收货地址"}</span>
+          <span>
+            {address?.isDefault ? "当前为默认收货地址" : "设为默认收货地址"}
+            <small>标记常用地址，结算时更容易辨认。</small>
+          </span>
         </label>
-        <div className="lm-actions lm-modal-actions">
+        <div className="lm-actions acc-modal-actions">
           <button className="lm-btn" type="button" disabled={action.busy} onClick={onClose}>
             取消
           </button>

@@ -1,6 +1,6 @@
 import { startTransition, useState } from "react";
 import type { FormEvent } from "react";
-import { Heart, MapPin, MessageSquare, Plus, UserRound } from "lucide-react";
+import { ArrowRight, Heart, MapPin, MessageSquare, Plus, UserRound } from "lucide-react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import { api, query, useAction, useResource } from "../../lib/api";
 import type { Page } from "../../lib/api";
@@ -13,6 +13,8 @@ import {
   validPassword,
 } from "../../lib/format";
 import { AddressForm } from "./AddressForm";
+import { ProductCard } from "./ProductCard";
+import { ProductPhoto } from "../../components/ProductPhoto";
 import { useStore } from "./StoreContext";
 import {
   ConfirmButton,
@@ -24,7 +26,7 @@ import {
   ResourceState,
   ReviewPhotos,
 } from "./StoreUI";
-import type { Address, Favorite, Review, User } from "./types";
+import type { Address, Favorite, ProductSummary, Review, User } from "./types";
 
 const tabs = [
   { id: "profile", title: "账号与会员", icon: UserRound },
@@ -52,29 +54,28 @@ function accountHref(tab: AccountTab, page = 1) {
 function MembershipCard({ user }: { user: User }) {
   const next = nextMembership[user.memberTier];
   return (
-    <section className="lm-member-card" aria-labelledby="account-membership-title">
-      <div className="lm-member-top">
-        <div>
-          <h2 id="account-membership-title">{memberTier[user.memberTier]}会员</h2>
-          <p className="lm-muted">
-            {user.memberTier === "BRONZE"
-              ? memberDiscount.BRONZE
-              : `全站商品享 ${memberDiscount[user.memberTier]}`}
-          </p>
-        </div>
-        <dl className="lm-member-spent">
-          <dt>累计实付</dt>
-          <dd>{money(user.totalSpentCents)}</dd>
-        </dl>
+    <section className="acc-member" aria-labelledby="account-membership-title">
+      <div className="acc-member-main">
+        <p className="acc-label">会员等级</p>
+        <h2 id="account-membership-title">{memberTier[user.memberTier]}会员</h2>
+        <p className="acc-member-perk">
+          {user.memberTier === "BRONZE"
+            ? memberDiscount.BRONZE
+            : `全站商品享 ${memberDiscount[user.memberTier]}`}
+        </p>
       </div>
+      <dl className="acc-member-spent">
+        <dt>累计实付</dt>
+        <dd>{money(user.totalSpentCents)}</dd>
+      </dl>
       {next ? (
-        <div className="lm-member-progress">
+        <div className="acc-member-progress">
           <progress
             aria-label={`距${memberTier[next.tier]}会员的累计消费进度`}
             value={Math.min(next.minimum, user.totalSpentCents)}
             max={next.minimum}
           />
-          <div className="lm-member-caption">
+          <div className="acc-member-caption">
             <span>
               距{memberTier[next.tier]}会员还差{" "}
               <strong>{money(Math.max(0, next.minimum - user.totalSpentCents))}</strong>
@@ -83,7 +84,7 @@ function MembershipCard({ user }: { user: User }) {
           </div>
         </div>
       ) : (
-        <p className="lm-muted">已达最高会员等级，长期享受全场 95 折。</p>
+        <p className="acc-member-top">已达最高会员等级，长期享受全场 {memberDiscount.GOLD}。</p>
       )}
     </section>
   );
@@ -145,19 +146,18 @@ function ProfileTab({ user }: { user: User }) {
   }
 
   return (
-    <div className="lm-account-stack">
+    <div className="acc-stack">
       <MembershipCard user={user} />
-      <div className="lm-profile-forms">
-        <section className="lm-surface lm-panel" aria-labelledby="account-profile-title">
+      <div className="acc-forms">
+        <section className="acc-sec" aria-labelledby="account-profile-title">
           <h2 id="account-profile-title">基本资料</h2>
-          <dl className="lm-meta-dl">
+          <dl className="acc-meta is-inline">
             <div>
               <dt>登录邮箱</dt>
               <dd>{user.email}</dd>
             </div>
           </dl>
-          <Feedback error={details.error} notice={details.notice} />
-          <form className="lm-stack-form" onSubmit={saveProfile}>
+          <form className="acc-form" onSubmit={saveProfile}>
             <label className="lm-field">
               昵称
               <input
@@ -169,6 +169,7 @@ function ProfileTab({ user }: { user: User }) {
                 value={nickname}
                 onChange={(event) => setNickname(event.target.value)}
               />
+              <small className="lm-field-hint">结算与评价时展示这个昵称。</small>
             </label>
             <label className="lm-field">
               手机号（选填）
@@ -182,17 +183,17 @@ function ProfileTab({ user }: { user: User }) {
                 onChange={(event) => setPhone(event.target.value)}
               />
             </label>
+            <Feedback error={details.error} notice={details.notice} />
             <button className="lm-btn primary" disabled={busy}>
               {details.busy ? "正在保存…" : "保存资料"}
             </button>
           </form>
         </section>
 
-        <section className="lm-surface lm-panel" aria-labelledby="account-security-title">
+        <section className="acc-sec" aria-labelledby="account-security-title">
           <h2 id="account-security-title">修改密码</h2>
-          <p className="lm-muted">修改成功后，所有设备上的登录会话都将立即退出。</p>
-          <Feedback error={security.error} />
-          <form className="lm-stack-form" onSubmit={changePassword}>
+          <p className="acc-note">修改成功后，所有设备上的登录会话都将立即退出。</p>
+          <form className="acc-form" onSubmit={changePassword}>
             <label className="lm-field">
               当前密码
               <input
@@ -228,6 +229,7 @@ function ProfileTab({ user }: { user: User }) {
                 disabled={busy}
               />
             </label>
+            <Feedback error={security.error} notice={security.notice} />
             <button className="lm-btn primary" disabled={busy}>
               {security.busy ? "正在更新…" : "更新密码"}
             </button>
@@ -244,9 +246,12 @@ function AddressesTab() {
   const action = useAction();
 
   return (
-    <section className="lm-account-stack" aria-labelledby="account-addresses-title">
-      <header className="lm-section-head">
-        <h2 id="account-addresses-title">收货地址</h2>
+    <section className="acc-panel" aria-labelledby="account-addresses-title">
+      <header className="acc-panel-head">
+        <div>
+          <h2 id="account-addresses-title">收货地址</h2>
+          <p className="acc-panel-note">结算时可从已保存的地址中直接选用。</p>
+        </div>
         <button
           type="button"
           className="lm-btn primary compact"
@@ -260,20 +265,20 @@ function AddressesTab() {
       <ResourceState loading={addresses.loading} error={addresses.error} retry={addresses.reload} />
       {addresses.data &&
         (addresses.data.length > 0 ? (
-          <ul className="lm-addr-list">
+          <ul className="acc-addr-list">
             {addresses.data.map((address) => (
-              <li className="lm-surface lm-addr-card" key={address.id}>
-                <div>
-                  <div className="lm-addr-top">
+              <li className="acc-addr" key={address.id}>
+                <div className="acc-addr-main">
+                  <div className="acc-addr-top">
                     <strong>{address.recipientName}</strong>
-                    <span className="lm-muted">{address.phone}</span>
-                    {Boolean(address.isDefault) && <span className="lm-tag">默认地址</span>}
+                    <span className="acc-mono">{address.phone}</span>
+                    {Boolean(address.isDefault) && <span className="acc-badge">默认收货地址</span>}
                   </div>
-                  <p className="lm-addr-detail">
+                  <p className="acc-addr-detail">
                     {address.province} {address.city} {address.district} {address.detail}
                   </p>
                 </div>
-                <div className="lm-actions">
+                <div className="acc-addr-actions">
                   {!address.isDefault && (
                     <button
                       type="button"
@@ -337,71 +342,124 @@ function AddressesTab() {
 function FavoritesTab() {
   const { toggleFavorite, favoritePending } = useStore();
   const favorites = useResource<Favorite[]>("/favorites");
+  /* 收藏接口只带封面与价格；用一次目录请求补齐 ProductCard 需要的字段，
+     不逐件查询，也不按标题或下标猜测商品。 */
+  const catalog = useResource<Page<ProductSummary>>(
+    favorites.data?.length ? "/catalog/products?pageSize=100" : null,
+  );
   const action = useAction();
+  const products = new Map((catalog.data?.items ?? []).map((product) => [product.id, product]));
+  const items = favorites.data ?? [];
+  const available = items.filter((item) => item.available);
+  const gone = items.filter((item) => !item.available);
+  const preparing = available.length > 0 && catalog.loading && !catalog.data;
+
+  function remove(favorite: Favorite) {
+    void action.run(async () => {
+      await toggleFavorite(favorite.productId, false);
+      favorites.reload();
+    }, "已取消收藏。");
+  }
 
   return (
-    <section className="lm-account-stack" aria-labelledby="account-favorites-title">
-      <header className="lm-section-head">
-        <h2 id="account-favorites-title">我的收藏</h2>
-        {favorites.data && <span className="lm-muted">共 {number(favorites.data.length)} 件</span>}
+    <section className="acc-panel" aria-labelledby="account-favorites-title">
+      <header className="acc-panel-head">
+        <div>
+          <h2 id="account-favorites-title">我的收藏</h2>
+          <p className="acc-panel-note">收藏在这里只做保存，不会占用库存。</p>
+        </div>
+        {favorites.data && <span className="acc-panel-count">共 {number(items.length)} 件</span>}
       </header>
       <Feedback error={action.error} notice={action.notice} />
       <ResourceState loading={favorites.loading} error={favorites.error} retry={favorites.reload} />
-      {favorites.data &&
-        (favorites.data.length > 0 ? (
-          <ul className="lm-fav-grid">
-            {favorites.data.map((favorite) => (
-              <li className="lm-fav-card" key={favorite.productId}>
-                {favorite.available ? (
-                  <Link className="lm-fav-link" to={`/products/${favorite.productId}`}>
-                    <span className="lm-card-media">
-                      <ProductImage src={favorite.coverUrl} />
+
+      {preparing && (
+        <p className="lm-loading" role="status">
+          正在整理收藏…
+        </p>
+      )}
+
+      {favorites.data && !preparing && items.length > 0 && (
+        <>
+          {available.length > 0 && (
+            <ul className="acc-fav-grid">
+              {available.map((favorite) => {
+                const product = products.get(favorite.productId);
+                const pending = action.busy || favoritePending.has(favorite.productId);
+                return (
+                  <li className="acc-fav" key={favorite.productId}>
+                    {product ? (
+                      <ProductCard product={product} />
+                    ) : (
+                      <div className="acc-fav-plain">
+                        <span className="acc-fav-plain-media">
+                          <ProductPhoto product={{ coverUrl: favorite.coverUrl }} />
+                        </span>
+                        <h3>{favorite.title}</h3>
+                        {favorite.minPriceCents !== null && (
+                          <strong className="acc-money">{money(favorite.minPriceCents)}</strong>
+                        )}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      className="acc-fav-remove"
+                      aria-label={`取消收藏 ${favorite.title}`}
+                      disabled={pending}
+                      onClick={() => remove(favorite)}
+                    >
+                      <Heart size={13} fill="currentColor" aria-hidden="true" />
+                      取消收藏
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {gone.length > 0 && (
+            <section className="acc-fav-gone" aria-labelledby="account-favorites-gone">
+              <header>
+                <h3 id="account-favorites-gone">已下架或失效</h3>
+                <span className="acc-panel-count">共 {number(gone.length)} 件</span>
+              </header>
+              <p className="acc-note">这些商品暂时无法购买，可保留或取消收藏。</p>
+              <ul>
+                {gone.map((favorite) => (
+                  <li key={favorite.productId}>
+                    <span className="acc-fav-gone-media">
+                      <ProductPhoto product={{ coverUrl: favorite.coverUrl }} />
                     </span>
-                    <h3>{favorite.title}</h3>
-                  </Link>
-                ) : (
-                  <div className="lm-fav-link">
-                    <span className="lm-card-media">
-                      <ProductImage src={favorite.coverUrl} />
-                    </span>
-                    <h3>{favorite.title}</h3>
-                  </div>
-                )}
-                <div className="lm-fav-meta">
-                  {favorite.minPriceCents !== null ? (
-                    <strong className="lm-price">
-                      {money(favorite.minPriceCents)} <small>起</small>
-                    </strong>
-                  ) : (
-                    <span className="lm-muted">暂无价格</span>
-                  )}
-                  <span className="lm-tag">{favorite.available ? "在售" : "已下架"}</span>
-                </div>
-                <button
-                  type="button"
-                  className="lm-btn compact lm-unfav-btn"
-                  aria-label={`取消收藏 ${favorite.title}`}
-                  disabled={action.busy || favoritePending.has(favorite.productId)}
-                  onClick={() =>
-                    void action.run(async () => {
-                      await toggleFavorite(favorite.productId, false);
-                      favorites.reload();
-                    }, "已取消收藏。")
-                  }
-                >
-                  <Heart size={14} fill="currentColor" aria-hidden="true" /> 取消收藏
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <Empty title="还没有收藏商品">
-            <p>逛商品时点亮心形图标，即可收藏到这里。</p>
-            <Link to="/products" className="lm-btn primary">
-              去逛商品
-            </Link>
-          </Empty>
-        ))}
+                    <div className="acc-fav-gone-copy">
+                      <strong>{favorite.title}</strong>
+                      <span className="lm-tag">已下架</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="acc-fav-remove"
+                      aria-label={`取消收藏 ${favorite.title}`}
+                      disabled={action.busy || favoritePending.has(favorite.productId)}
+                      onClick={() => remove(favorite)}
+                    >
+                      <Heart size={13} fill="currentColor" aria-hidden="true" />
+                      取消收藏
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </>
+      )}
+
+      {favorites.data && items.length === 0 && (
+        <Empty title="还没有收藏商品">
+          <p>逛商品时点亮心形图标，即可收藏到这里。</p>
+          <Link to="/products" className="lm-btn primary">
+            去逛商品
+          </Link>
+        </Empty>
+      )}
     </section>
   );
 }
@@ -415,35 +473,42 @@ function ReviewsTab({ page, onPage }: { page: number; onPage: (page: number) => 
   }
 
   return (
-    <section className="lm-account-stack" aria-labelledby="account-reviews-title">
-      <header className="lm-section-head">
-        <h2 id="account-reviews-title">我的评价</h2>
-        {data && <span className="lm-muted">共 {number(data.total)} 条</span>}
+    <section className="acc-panel" aria-labelledby="account-reviews-title">
+      <header className="acc-panel-head">
+        <div>
+          <h2 id="account-reviews-title">我的评价</h2>
+          <p className="acc-panel-note">公开评价会展示在对应商品页，可点图片放大查看。</p>
+        </div>
+        {data && <span className="acc-panel-count">共 {number(data.total)} 条</span>}
       </header>
       <ResourceState loading={loading} error={error} retry={reload} />
       {data &&
         (data.items.length > 0 ? (
           <>
-            <ul className="lm-review-list">
+            <ul className="acc-reviews">
               {data.items.map((review) => (
-                <li className="lm-review-item" key={review.id}>
-                  <div className="lm-review-top">
+                <li className="acc-review" key={review.id}>
+                  <div className="acc-review-top">
                     <h3>{review.title}</h3>
-                    <span className="lm-tag">
-                      {review.isVisible ? "已公开" : "已隐藏"}
-                      {review.isAnonymous ? " · 匿名" : ""}
+                    <span className="acc-review-state">
+                      <span className="lm-tag">{review.isVisible ? "已公开" : "已隐藏"}</span>
+                      {Boolean(review.isAnonymous) && <span className="lm-tag">匿名</span>}
                     </span>
                   </div>
-                  <div className="lm-review-head">
+                  <div className="acc-review-head">
                     <Rating value={review.rating} />
-                    {review.specSummary && <span className="lm-muted">{review.specSummary}</span>}
+                    {review.specSummary && (
+                      <span className="acc-review-spec">{review.specSummary}</span>
+                    )}
                     <time dateTime={review.createdAt}>{date(review.createdAt)}</time>
-                    <Link to={`/orders/${review.orderNo}`}>订单 {review.orderNo}</Link>
+                    <Link className="acc-review-order" to={`/orders/${review.orderNo}`}>
+                      订单 {review.orderNo}
+                    </Link>
                   </div>
-                  <p className="lm-review-body">{review.content}</p>
+                  <p className="acc-review-body">{review.content}</p>
                   <ReviewPhotos images={review.images} />
                   {review.adminReply && (
-                    <div className="lm-review-reply">
+                    <div className="acc-review-reply">
                       <div>
                         <strong>商家回复</strong>
                         {review.repliedAt && (
@@ -484,26 +549,31 @@ export function AccountPage() {
   if (!user) return null;
 
   return (
-    <div className="lm-container lm-page lm-account">
-      <header className="lm-page-head">
+    <div className="lm-container narrow lm-page acc-account">
+      <header className="acc-account-head">
         <div>
           <h1>个人中心</h1>
+          <p className="acc-account-who">
+            {user.nickname}
+            <span aria-hidden="true"> · </span>
+            <span className="acc-account-mail">{user.email}</span>
+          </p>
         </div>
+        <Link className="acc-account-orders" to="/orders">
+          我的订单 <ArrowRight size={15} aria-hidden="true" />
+        </Link>
       </header>
-      <div className="lm-account-layout">
-        <nav className="lm-account-nav" aria-label="个人中心栏目">
+
+      <div className="acc-shell">
+        <nav className="acc-side" aria-label="个人中心栏目">
           {tabs.map(({ id, title, icon: Icon }) => (
-            <Link
-              key={id}
-              to={accountHref(id)}
-              aria-current={tab === id ? "page" : undefined}
-            >
-              <Icon size={17} aria-hidden="true" />
+            <Link key={id} to={accountHref(id)} aria-current={tab === id ? "page" : undefined}>
+              <Icon size={17} aria-hidden="true" strokeWidth={1.7} />
               <span>{title}</span>
             </Link>
           ))}
         </nav>
-        <div className="lm-account-body" key={user.id}>
+        <div className="acc-main" key={user.id}>
           {tab === "profile" && <ProfileTab user={user} />}
           {tab === "addresses" && <AddressesTab />}
           {tab === "favorites" && <FavoritesTab />}

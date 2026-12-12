@@ -25,15 +25,17 @@ export function ResourceState({
   loading,
   error,
   retry,
+  label = "正在加载…",
 }: {
   loading?: boolean;
   error?: string;
   retry?: () => void;
+  label?: string;
 }) {
   if (loading) {
     return (
       <p className="lm-loading" role="status">
-        正在加载…
+        {label}
       </p>
     );
   }
@@ -46,6 +48,29 @@ export function ResourceState({
           重试
         </button>
       )}
+    </div>
+  );
+}
+
+/** 预留图片比例的加载占位，避免数据返回时按钮移位。 */
+export function Skeleton({
+  count = 4,
+  ratio = "square",
+  label = "正在载入商品",
+}: {
+  count?: number;
+  ratio?: "square" | "text";
+  label?: string;
+}) {
+  return (
+    <div className="lm-skeleton-grid" role="status" aria-label={label}>
+      {Array.from({ length: count }, (_, index) => (
+        <div key={index} className="lm-skeleton-item" aria-hidden="true">
+          {ratio === "square" && <span className="lm-skeleton-block" />}
+          <span className="lm-skeleton-line" />
+          <span className="lm-skeleton-line short" />
+        </div>
+      ))}
     </div>
   );
 }
@@ -135,10 +160,12 @@ export function Modal({
   title,
   onClose,
   children,
+  wide = false,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -148,7 +175,7 @@ export function Modal({
   }, []);
   return (
     <dialog
-      className="lm-modal"
+      className={wide ? "lm-modal wide" : "lm-modal"}
       ref={ref}
       aria-label={title}
       onCancel={(event) => {

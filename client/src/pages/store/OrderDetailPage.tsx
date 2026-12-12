@@ -1,8 +1,10 @@
 import {
   ArrowLeft,
+  ArrowRight,
   CircleCheck,
   CircleX,
   Clock,
+  Info,
   Package,
   RefreshCw,
   Truck,
@@ -11,10 +13,12 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { api, ApiError, message, useAction, useResource } from "../../lib/api";
 import { countdown, date, money, number, orderStatus } from "../../lib/format";
-import { ConfirmReceipt } from "./OrderControls";
+import { CopyOrderNo, ConfirmReceipt } from "./OrderControls";
 import {
   orderAmountLabel,
+  orderNextSteps,
   paymentDeadline,
+  unreviewedCount,
   useExpiryRefresh,
   useOrderClock,
   useOrderResource,
@@ -22,10 +26,11 @@ import {
 import type { MailType, OrderDetail, OrderItem, OrderMail } from "./OrderData";
 import { OrderReview } from "./OrderReview";
 import { useStore } from "./StoreContext";
-import { ConfirmButton, Feedback, Modal, ProductImage, ResourceState } from "./StoreUI";
+import { ConfirmButton, Feedback, Modal, ResourceState } from "./StoreUI";
+import { ProductPhoto } from "../../components/ProductPhoto";
 
 const statusDetails = {
-  PENDING_PAYMENT: { icon: Clock, description: "请在倒计时结束前完成模拟付款。" },
+  PENDING_PAYMENT: { icon: Clock, description: "订单已提交，商品库存已为这笔订单保留。" },
   PAID: { icon: Package, description: "已收到付款，商家正在准备发货。" },
   SHIPPED: { icon: Truck, description: "商品已发出，收到后请确认收货。" },
   COMPLETED: { icon: CircleCheck, description: "您已确认收货，可为订单商品发表评价。" },
@@ -65,7 +70,7 @@ function EmailPreview({
     <Modal title={`邮件回执 · ${mailTypes[type]}`} onClose={onClose}>
       <ResourceState loading={preview.loading} error={preview.error} retry={preview.reload} />
       {email && (
-        <div className="lm-mail-preview">
+        <div className="acc-mail-preview">
           <strong>{email.subject}</strong>
           <p className="lm-muted">
             {mailStatuses[email.status]} · {date(email.sentAt ?? email.createdAt)}
@@ -82,6 +87,10 @@ function EmailPreview({
   );
 }
 
+/**
+ * 第一屏：现在是什么状态、应付或实付多少、下一步做什么。
+ * 待付款时整块就是模拟收银台，并在顶部说明课程演示性质。
+ */
 function OrderProgress({
   order,
   serverExpired,
@@ -101,44 +110,62 @@ function OrderProgress({
   const expired = pending && (serverExpired || deadline <= now);
   useExpiryRefresh(expired, refresh);
   const { icon: StatusIcon, description } = statusDetails[order.status];
+  const unreviewed = unreviewedCount(order);
+  const next = pending && expired
+    ? "支付已超时，系统将自动取消订单。"
+    : unreviewed > 0
+      ? `为下方 ${number(unreviewed)} 件商品写评价。`
+      : order.status === "COMPLETED"
+        ? "本订单已结束，历史记录可随时回看。"
+        : orderNextSteps[order.status];
 
   return (
-    <>
-      <div className="lm-order-banner" data-status={order.status}>
-        <div className="lm-order-banner-icon" aria-hidden="true">
-          <StatusIcon size={22} />
-        </div>
-        <div>
-          <h2>{orderStatus[order.status]}</h2>
+    <section
+      className="acc-hero"
+      data-status={order.status}
+      aria-labelledby="store-cashier-heading"
+    >
+      {pending && (
+        <p className="acc-hero-tag">
+          <Info size={14} aria-hidden="true" />
+          模拟收银台 · 课程演示环境，付款不会产生实际扣款
+        </p>
+      )}
+
+      <div className="acc-hero-status">
+        <span className="acc-hero-icon" aria-hidden="true">
+          <StatusIcon size={20} />
+        </span>
+        <div className="acc-hero-copy">
+          <h2 id="store-cashier-heading">{orderStatus[order.status]}</h2>
           {expired ? (
-            <p role="status">支付已超时，系统将自动取消订单。</p>
+            <p className="acc-hero-desc" role="status">
+              支付已超时，系统将自动取消订单。
+            </p>
           ) : (
-            <p>{order.cancelReason ? `取消原因：${order.cancelReason}` : description}</p>
+            <p className="acc-hero-desc">
+              {order.cancelReason ? `取消原因：${order.cancelReason}` : description}
+            </p>
           )}
+          {pending && (
+            <p className="acc-deadline" role="timer">
+              <span>剩余支付时间</span>
+              <strong>{countdown(expired ? 0 : (deadline - now) / 1000)}</strong>
+            </p>
+          )}
+          <p className="acc-hero-next">
+            <span>下一步</span>
+            {next}
+          </p>
         </div>
-        {pending && (
-          <div className="lm-deadline-box" role="timer">
-            <span>剩余支付时间</span>
-            <strong>{countdown(expired ? 0 : (deadline - now) / 1000)}</strong>
-          </div>
-        )}
       </div>
 
-      {pending && !expired && (
-        <section
-          className="lm-surface lm-order-sec lm-cashier-bar"
-          aria-labelledby="store-cashier-heading"
-        >
-          <div>
-            <h2 id="store-cashier-heading">模拟收银台（课程演示环境）</h2>
-            <p className="lm-muted">不会产生实际扣款，支付后自动生成付款回执邮件。</p>
-          </div>
-          <div className="lm-cashier-right">
-            <div className="lm-order-amount">
-              <span className="lm-muted">待付金额</span>
-              <strong className="lm-price">{money(order.payableAmountCents)}</strong>
-            </div>
-            <div className="lm-actions">
+      <div className="acc-hero-sum">
+        <span className="acc-label">{orderAmountLabel(order)}</span>
+        <strong className="acc-hero-amount">{money(order.payableAmountCents)}</strong>
+        <div className="acc-hero-actions">
+          {pending && !expired && (
+            <>
               <ConfirmButton
                 title="取消这笔订单？"
                 description="取消后将恢复商品库存与优惠券名额，订单不可再付款。"
@@ -155,11 +182,34 @@ function OrderProgress({
               >
                 立即模拟付款
               </button>
-            </div>
-          </div>
-        </section>
-      )}
-    </>
+            </>
+          )}
+          {order.status === "SHIPPED" && (
+            <ConfirmReceipt
+              onConfirm={() => operate("confirm-delivery")}
+              disabled={busy}
+              compact={false}
+            />
+          )}
+          {order.status === "COMPLETED" &&
+            (unreviewed > 0 ? (
+              <a className="lm-btn primary" href="#store-order-items">
+                去评价 {number(unreviewed)} 件商品
+                <ArrowRight size={15} aria-hidden="true" />
+              </a>
+            ) : (
+              <span className="acc-hero-done">
+                <CircleCheck size={15} aria-hidden="true" /> 商品已全部评价
+              </span>
+            ))}
+          {order.status === "CANCELLED" && (
+            <Link className="lm-btn" to="/products">
+              再逛商品
+            </Link>
+          )}
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -225,22 +275,24 @@ function OrderDetails({ orderNo }: { orderNo: string }) {
   }
 
   return (
-    <section className="lm-container lm-page lm-order-detail">
+    <section className="lm-container narrow lm-page acc-detail">
       <Link className="lm-back-link" to="/orders">
         <ArrowLeft size={15} aria-hidden="true" /> 返回我的订单
       </Link>
 
-      <header className="lm-page-head">
+      <header className="acc-detail-head">
         <div>
           <h1>订单详情</h1>
-          <p className="lm-order-meta">
-            订单号 <strong>{order?.orderNo ?? orderNo}</strong>
-            {order && <time dateTime={order.createdAt}> · 下单时间 {date(order.createdAt)}</time>}
-          </p>
+          <div className="acc-detail-meta">
+            <CopyOrderNo orderNo={order?.orderNo ?? orderNo} />
+            {order && (
+              <time dateTime={order.createdAt}>下单时间 {date(order.createdAt)}</time>
+            )}
+          </div>
         </div>
         {order && (
           <button
-            className="lm-btn compact"
+            className="lm-btn compact acc-refresh"
             type="button"
             disabled={detail.loading}
             onClick={() => void refresh()}
@@ -273,59 +325,66 @@ function OrderDetails({ orderNo }: { orderNo: string }) {
           <Feedback error={action.error} notice={reviewNotice || action.notice} />
 
           {(order.status === "SHIPPED" || order.status === "COMPLETED") && (
-            <section
-              className="lm-surface lm-order-sec lm-cashier-bar"
-              aria-labelledby="store-tracking-heading"
-            >
-              <div>
-                <h2 id="store-tracking-heading">物流与收货</h2>
-                <dl className="lm-tracking-row">
+            <section className="acc-sec acc-ship" aria-labelledby="store-tracking-heading">
+              <h2 id="store-tracking-heading">物流与收货</h2>
+              <dl className="acc-ship-row">
+                <div>
+                  <dt>物流公司</dt>
+                  <dd>{order.shippingCarrier ?? "未填写"}</dd>
+                </div>
+                <div>
+                  <dt>运单号</dt>
+                  <dd className="acc-mono">{order.trackingNo ?? "未填写"}</dd>
+                </div>
+                {order.shippedAt && (
                   <div>
-                    <dt>物流公司</dt>
-                    <dd>{order.shippingCarrier ?? "未填写"}</dd>
+                    <dt>发货时间</dt>
+                    <dd>{date(order.shippedAt)}</dd>
                   </div>
+                )}
+                {order.completedAt && (
                   <div>
-                    <dt>运单号</dt>
-                    <dd>{order.trackingNo ?? "未填写"}</dd>
+                    <dt>确认收货</dt>
+                    <dd>{date(order.completedAt)}</dd>
                   </div>
-                </dl>
-              </div>
-              {order.status === "SHIPPED" && (
-                <ConfirmReceipt
-                  onConfirm={() => operate("confirm-delivery")}
-                  disabled={action.busy}
-                />
-              )}
+                )}
+              </dl>
+              <p className="acc-ship-note">
+                {order.status === "SHIPPED"
+                  ? "商品在途，收到后可在上方确认收货。"
+                  : "本订单已确认收货，物流信息保留备查。"}
+              </p>
             </section>
           )}
 
-          <div className="lm-order-grid">
+          <div className="acc-detail-grid">
             <section
-              className="lm-surface lm-order-sec"
+              className="acc-sec"
+              id="store-order-items"
               aria-labelledby="store-order-items-heading"
             >
               <h2 id="store-order-items-heading">商品明细</h2>
-              <ul className="lm-order-items">
+              <ul className="acc-items">
                 {order.items.map((item) => (
-                  <li key={item.id}>
-                    <span className="lm-thumb-box">
-                      <ProductImage src={item.imageUrl} />
+                  <li className="acc-item" key={item.id}>
+                    <span className="acc-item-media">
+                      <ProductPhoto product={{ coverUrl: item.imageUrl }} />
                     </span>
-                    <div className="lm-order-item-copy">
-                      <strong>{item.title}</strong>
-                      <p className="lm-muted">{item.specSummary}</p>
-                      <p className="lm-muted">
+                    <div className="acc-item-copy">
+                      <strong className="acc-item-title">{item.title}</strong>
+                      <p className="acc-item-sub">{item.specSummary}</p>
+                      <p className="acc-item-calc">
                         {money(item.unitPriceCents)} × {number(item.quantity)}
                       </p>
                     </div>
-                    <div className="lm-order-item-total">
-                      <span className="lm-muted">小计</span>
-                      <strong>{money(item.subtotalCents)}</strong>
+                    <div className="acc-item-total">
+                      <span className="acc-label">小计</span>
+                      <strong className="acc-money is-item">{money(item.subtotalCents)}</strong>
                     </div>
                     {order.status === "COMPLETED" && (
-                      <div className="lm-order-item-review">
+                      <div className="acc-item-review">
                         {item.isReviewed ? (
-                          <span className="lm-reviewed-tag">
+                          <span className="acc-reviewed">
                             <CircleCheck size={14} aria-hidden="true" /> 已评价
                           </span>
                         ) : (
@@ -347,52 +406,48 @@ function OrderDetails({ orderNo }: { orderNo: string }) {
               </ul>
             </section>
 
-            <div className="lm-order-side">
-              <section
-                className="lm-surface lm-order-sec"
-                aria-labelledby="order-totals-heading"
-              >
-                <h2 id="order-totals-heading">金额明细</h2>
-                <dl className="lm-cost-list">
-                  <div>
+            <section className="acc-sec" aria-labelledby="order-totals-heading">                <h2 id="order-totals-heading">金额明细</h2>
+                <dl className="acc-cost">
+                  <div className="acc-cost-row">
                     <dt>商品小计</dt>
                     <dd>{money(order.subtotalCents)}</dd>
                   </div>
-                  <div>
+                  <div className="acc-cost-row">
                     <dt>
-                      优惠券 {order.couponCode && <small>{order.couponCode}</small>}
+                      优惠券 {order.couponCode && <small className="acc-cost-code">{order.couponCode}</small>}
                     </dt>
-                    <dd>
+                    <dd className={order.couponDiscountCents > 0 ? "is-cut" : undefined}>
                       {order.couponDiscountCents > 0 && "−"}
                       {money(order.couponDiscountCents)}
                     </dd>
                   </div>
-                  <div>
+                  <div className="acc-cost-row">
                     <dt>会员折扣</dt>
-                    <dd>
+                    <dd className={order.memberDiscountCents > 0 ? "is-cut" : undefined}>
                       {order.memberDiscountCents > 0 && "−"}
                       {money(order.memberDiscountCents)}
                     </dd>
                   </div>
-                  <div>
+                  <div className="acc-cost-row">
                     <dt>运费</dt>
                     <dd>{money(order.shippingFeeCents)}</dd>
                   </div>
-                  <div className="lm-cost-total">
+                  <div className="acc-cost-row is-total">
                     <dt>{orderAmountLabel(order)}</dt>
-                    <dd className="lm-price">{money(order.payableAmountCents)}</dd>
+                    <dd>{money(order.payableAmountCents)}</dd>
                   </div>
                 </dl>
               </section>
+            </div>
 
-              <section
-                className="lm-surface lm-order-sec"
-                aria-labelledby="store-order-address-heading"
-              >
-                <h2 id="store-order-address-heading">收货信息</h2>
-                <address className="lm-address-block">
-                  <strong>{order.address.recipientName}</strong>{" "}
-                  <span className="lm-muted">{order.address.phone}</span>
+            <section className="acc-sec" aria-labelledby="store-order-address-heading">
+              <h2 id="store-order-address-heading">收货信息</h2>
+              <div className="acc-address-grid">
+                <address className="acc-address">
+                  <span className="acc-address-top">
+                    <strong>{order.address.recipientName}</strong>
+                    <span className="acc-mono">{order.address.phone}</span>
+                  </span>
                   <p>
                     {[
                       order.address.province,
@@ -404,7 +459,7 @@ function OrderDetails({ orderNo }: { orderNo: string }) {
                       .join(" ")}
                   </p>
                 </address>
-                <dl className="lm-meta-dl">
+                <dl className="acc-meta is-inline">
                   <div>
                     <dt>买家备注</dt>
                     <dd>{order.buyerRemark ?? "未填写"}</dd>
@@ -418,21 +473,17 @@ function OrderDetails({ orderNo }: { orderNo: string }) {
                   {order.paymentTxnNo && (
                     <div>
                       <dt>付款流水号</dt>
-                      <dd>{order.paymentTxnNo}</dd>
+                      <dd className="acc-mono">{order.paymentTxnNo}</dd>
                     </div>
                   )}
                 </dl>
-              </section>
-            </div>
-          </div>
+              </div>
+            </section>
 
-          <section
-            className="lm-surface lm-order-sec"
-            aria-labelledby="store-order-timeline-heading"
-          >
+          <section className="acc-sec" aria-labelledby="store-order-timeline-heading">
             <h2 id="store-order-timeline-heading">订单进度</h2>
             {order.events.length > 0 ? (
-              <ol className="lm-timeline">
+              <ol className="acc-timeline">
                 {order.events.map((event, index) => (
                   <li key={`${event.createdAt}-${index}`}>
                     <div>
@@ -440,7 +491,7 @@ function OrderDetails({ orderNo }: { orderNo: string }) {
                         {event.fromStatus ? `${orderStatus[event.fromStatus]} → ` : ""}
                         {orderStatus[event.toStatus]}
                       </strong>
-                      <p className="lm-muted">
+                      <p>
                         {operatorLabels[event.operatorRole]}
                         {event.remark && ` · ${event.remark}`}
                       </p>
@@ -450,22 +501,19 @@ function OrderDetails({ orderNo }: { orderNo: string }) {
                 ))}
               </ol>
             ) : (
-              <p className="lm-muted">暂无状态流转记录。</p>
+              <p className="acc-note">暂无状态流转记录。</p>
             )}
           </section>
 
-          <section
-            className="lm-surface lm-order-sec"
-            aria-labelledby="store-order-emails-heading"
-          >
+          <section className="acc-sec" aria-labelledby="store-order-emails-heading">
             <h2 id="store-order-emails-heading">关联邮件回执</h2>
             {order.emails.length > 0 && (
-              <ul className="lm-email-list">
+              <ul className="acc-mails">
                 {order.emails.map((email) => (
-                  <li key={`${email.type}-${email.createdAt}`}>
-                    <div>
+                  <li className="acc-mail" key={`${email.type}-${email.createdAt}`}>
+                    <div className="acc-mail-copy">
                       <strong>{mailTypes[email.type]}</strong>
-                      <p className="lm-muted">{email.subject}</p>
+                      <p>{email.subject}</p>
                     </div>
                     <span className="lm-status-pill" data-status={email.status}>
                       {mailStatuses[email.status]}
@@ -486,9 +534,9 @@ function OrderDetails({ orderNo }: { orderNo: string }) {
               </ul>
             )}
             {missingMail ? (
-              <p className="lm-muted">部分回执尚未生成，可稍后刷新查看。</p>
+              <p className="acc-note">部分回执尚未生成，可稍后刷新查看。</p>
             ) : (
-              order.emails.length === 0 && <p className="lm-muted">这笔订单还没有邮件回执。</p>
+              order.emails.length === 0 && <p className="acc-note">这笔订单还没有邮件回执。</p>
             )}
           </section>
         </>

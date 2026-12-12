@@ -1,330 +1,157 @@
 import { useState } from "react";
-import { ArrowRight, Check, Copy, Grid2X2, ShoppingBag } from "lucide-react";
-import { Link, useNavigate } from "react-router";
-import { api, useAction, useResource } from "../../lib/api";
-import { date, money, number } from "../../lib/format";
-import { categoryIcons, ProductsGrid, SectionHeading, useCopyCoupon } from "./ProductCard";
+import { ArrowRight, Check, ChevronDown, Copy, Package, Plus, RefreshCw, Ticket, Truck } from "lucide-react";
+import { Link, useSearchParams } from "react-router";
+import { useResource } from "../../lib/api";
+import { date, money } from "../../lib/format";
+import { ProductPhoto } from "../../components/ProductPhoto";
+import { QuickShop } from "./HomeQuickShop";
+import type { Pick } from "./HomeQuickShop";
+import { Cover, MoreStories } from "./HomeStories";
+import { FavoriteButton, useCopyCoupon } from "./ProductCard";
 import { useStore } from "./StoreContext";
-import { couponValue, Empty, Feedback, ProductImage, ResourceState } from "./StoreUI";
+import { couponValue, Empty, Feedback, ResourceState } from "./StoreUI";
 import type { Page, ProductSummary } from "./types";
 
-type HomeSort = "sales" | "rating" | "price_asc" | "newest";
-
-const homeSorts: { value: HomeSort; label: string }[] = [
-  { value: "sales", label: "销量优先" },
-  { value: "rating", label: "评分最高" },
-  { value: "price_asc", label: "价格从低到高" },
-  { value: "newest", label: "最新上架" },
+const featured = ["06", "11", "08", "07", "05", "01", "12", "10"].map((code) => "LM-SPU-" + code);
+const sorts = [
+  ["featured", "编辑推荐"],
+  ["sales", "销量优先"],
+  ["newest", "最新上架"],
+  ["rating", "评分最高"],
+  ["price_asc", "价格从低到高"],
 ];
 
-const commitments = [
-  { title: "全场免运费", detail: "全站订单统一 ¥0 运费，无需凑单门槛。" },
-  { title: "下单后为你保留 30 分钟", detail: "提交订单后为你保留所选库存 30 分钟，逾期未付款订单会自动取消。" },
-  { title: "白银会员 98 折", detail: "累计实付满 ¥500 升级，叠加券后享 98 折。" },
-  { title: "黄金会员 95 折", detail: "累计实付满 ¥2,000 升级，全站长期享 95 折。" },
-];
+function Goods({ item, open }: { item: ProductSummary; open: () => void }) {
+  return (
+    <article className="home-item">
+      <div className="home-stage">
+        <button type="button" className="home-preview" onClick={open}
+          aria-label={`快速选购${item.title}`} aria-haspopup="dialog">
+          <ProductPhoto product={item} />
+        </button>
+        {item.totalStock <= 0 && <span className="lm-card-stock">暂时售罄</span>}
+        <FavoriteButton id={item.id} />
+      </div>
+      <div className="home-item-info">
+        <h3><Link to={`/products/${item.id}`}>{item.title}</Link></h3>
+        <strong className="lm-price">{money(item.minPriceCents).replace(/\.00$/, "")}
+          {item.maxPriceCents > item.minPriceCents && <small> 起</small>}
+        </strong>
+        <button type="button" onClick={open} disabled={item.totalStock <= 0}
+          aria-label={`选择${item.title}的规格`} aria-haspopup="dialog">
+          <Plus size={19} strokeWidth={1.5} />
+        </button>
+      </div>
+    </article>
+  );
+}
 
-/** 本期书桌主题按 SPU 编码组织，展示时只保留当前在售且有库存的商品。 */
-const deskCodes = ["LM-SPU-01", "LM-SPU-02", "LM-SPU-03", "LM-SPU-06"] as const;
+function Offers() {
+  const { coupons, couponResource } = useStore();
+  const copy = useCopyCoupon();
+  if (couponResource.data && !coupons.length) return null;
+  return (
+    <section className="home-offers lm-container home-section" id="home-offers" aria-labelledby="offers-title">
+      <h2 id="offers-title">购物优惠</h2>
+      <ResourceState {...couponResource} retry={couponResource.reload} />
+      <ul>
+        {coupons.slice(0, 3).map((coupon) => {
+          const copied = copy.copied === coupon.code;
+          return (
+            <li key={coupon.code}>
+              <div>
+                <strong>{couponValue(coupon)}</strong>
+                <span>{coupon.minOrderCents ? `满 ${money(coupon.minOrderCents).replace(/\.00$/, "")} 可用` : "无门槛"}
+                  {coupon.maxDiscountCents !== null && ` · 最高减 ${money(coupon.maxDiscountCents)}`}
+                </span>
+              </div>
+              <small>有效至 {date(coupon.endsAt)}</small>
+              <button type="button" disabled={copy.busy} onClick={() => copy.copy(coupon.code)}
+                aria-label={`复制优惠码 ${coupon.code}`}>
+                {copied ? <Check size={14} /> : <Copy size={14} />}
+                {copied ? "已复制" : coupon.code}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      <Feedback error={copy.error} notice={copy.copied ? "优惠码已复制，结算时可直接使用。" : undefined} />
+    </section>
+  );
+}
 
 export function HomePage() {
-  const {
-    user,
-    loading: authLoading,
-    loginHref,
-    refreshCart,
-    categories,
-    categoryCounts,
-    coupons,
-    couponResource,
-  } = useStore();
-  const navigate = useNavigate();
-  const [sort, setSort] = useState<HomeSort>("sales");
-  const leadRes = useResource<Page<ProductSummary>>("/catalog/products?sort=sales&pageSize=1");
-  const lead = leadRes.data?.items[0];
-  const shelf = useResource<Page<ProductSummary>>(`/catalog/products?sort=${sort}&pageSize=8`, {
-    keepPreviousData: true,
+  const [params, setParams] = useSearchParams();
+  const [pick, setPick] = useState<Pick | null>(() => {
+    const id = Number(params.get("pick"));
+    const skuId = Number(params.get("sku"));
+    const quantity = Number(params.get("qty"));
+    return [id, skuId, quantity].every((n) => Number.isSafeInteger(n) && n > 0) && quantity <= 999
+      ? { id, skuId, quantity } : null;
   });
+  const [sort, setSort] = useState("featured");
+  const [batch, setBatch] = useState(0);
   const catalog = useResource<Page<ProductSummary>>("/catalog/products?pageSize=100");
-  const copy = useCopyCoupon();
-  const quickAdd = useAction();
-
-  const singleSku = lead?.quickBuySku ?? undefined;
-  const leadSoldOut = Boolean(lead && lead.totalStock <= 0);
-
-  const topCategories = categories.filter(({ parentId }) => parentId === null);
-  const byCode = new Map((catalog.data?.items ?? []).map((item) => [item.spuCode, item]));
-  const deskItems = deskCodes
-    .map((code) => byCode.get(code))
-    .filter((item): item is ProductSummary => Boolean(item && item.totalStock > 0));
-  const shelfIds = new Set(shelf.data?.items.map((item) => item.id) ?? []);
-  const deskIds = new Set(deskItems.map((item) => item.id));
-  const moreItems = (catalog.data?.items ?? [])
-    .filter((item) => !shelfIds.has(item.id) && !deskIds.has(item.id))
-    .slice(0, 8);
-  const officeCategory = topCategories.find(({ slug }) => slug === "tech-office");
-
-  function handleQuickAdd() {
-    if (!lead || !singleSku) return;
-    if (!user) {
-      navigate(loginHref);
-      return;
-    }
-    void quickAdd.run(async () => {
-      await api("/cart/items", {
-        method: "POST",
-        json: { skuId: singleSku.id, quantity: 1 },
-      });
-      await refreshCart();
-    }, `已将「${lead.title}」（${singleSku.specSummary}，${money(singleSku.priceCents)}）加入购物袋。`);
-  }
+  const sorted = useResource<Page<ProductSummary>>(
+    sort === "featured" ? null : `/catalog/products?pageSize=8&sort=${sort}`,
+  );
+  const products = catalog.data?.items ?? [];
+  const byCode = new Map(products.map((product) => [product.spuCode, product]));
+  const picks = featured.flatMap((code) => byCode.get(code) ?? []);
+  const list = sort === "featured"
+    ? [...picks, ...products.filter((p) => !featured.includes(p.spuCode))].slice(0, 8)
+    : sorted.data?.items ?? [];
+  const shelf = sort === "featured" ? catalog : sorted;
+  const start = batch * 4 < list.length ? batch * 4 : 0;
+  const open = (id: number) => setPick({ id });
 
   return (
-    <div className="lm-container lm-home">
-      <section className="lm-hero" aria-labelledby="home-hero-title">
-        <div className="lm-hero-copy">
-          <h1 id="home-hero-title">让书桌更利落</h1>
-          <p className="lm-hero-sub">键盘、支架、理线盒和台灯，凑齐一套顺手好用的桌面。</p>
-          {catalog.loading ? (
-            <p className="lm-muted lm-hero-status" role="status">
-              正在加载本期书桌推荐…
-            </p>
-          ) : catalog.error && !catalog.data ? (
-            <ResourceState error={catalog.error} retry={catalog.reload} />
-          ) : deskItems.length > 0 ? (
-            <>
-              <div className="lm-hero-actions">
-                <Link className="lm-btn primary lm-hero-cta" to="/products?topic=desk">
-                  选购书桌好物 <ArrowRight size={16} aria-hidden="true" />
-                </Link>
-                {officeCategory && (
-                  <Link className="lm-hero-more" to={`/products?categoryId=${officeCategory.id}`}>
-                    先逛数码办公
-                  </Link>
-                )}
-              </div>
-              {deskItems.length < deskCodes.length && (
-                <p className="lm-muted lm-hero-status">
-                  本期 {number(deskCodes.length)} 款书桌好物中，当前 {number(deskItems.length)} 款在售有货（其余暂缺或已下架）。
-                </p>
-              )}
-            </>
-          ) : (
-            <p className="lm-muted lm-hero-status">本期书桌主题暂无可售商品，可从下方分类开始逛。</p>
-          )}
-        </div>
-        {deskItems.length > 0 && (
-          <ul className="lm-hero-items" aria-label="本期书桌主题商品">
-            {deskItems.map((item) => (
-              <li key={item.id}>
-                <Link className="lm-hero-item" to={`/products/${item.id}`}>
-                  <span className="lm-hero-thumb">
-                    <ProductImage src={item.coverUrl} alt="" eager />
-                  </span>
-                  <span className="lm-hero-item-copy">
-                    <strong>{item.title}</strong>
-                    <small>{item.subtitle}</small>
-                  </span>
-                  <span className="lm-hero-item-price lm-price">
-                    {money(item.minPriceCents)}
-                    {item.maxPriceCents > item.minPriceCents && <small> 起</small>}
-                  </span>
-                  <ArrowRight size={16} className="lm-hero-item-arrow" aria-hidden="true" />
-                </Link>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      {topCategories.length > 0 && (
-        <nav className="lm-home-categories" aria-label="商品分类导航">
-          {topCategories.map(({ id, slug, name }) => {
-            const Icon = categoryIcons[slug] ?? Grid2X2;
-            const count = categoryCounts[id];
-            return (
-              <Link key={id} to={`/products?categoryId=${id}`}>
-                <Icon size={17} strokeWidth={1.6} aria-hidden="true" />
-                <span>{name}</span>
-                {count !== undefined && <small>{number(count)} 件</small>}
-              </Link>
-            );
-          })}
-        </nav>
-      )}
-
-      <section className="lm-shelf-section" aria-labelledby="home-catalog-title">
-        <div className="lm-shelf-head">
-          <div className="lm-shelf-title-row">
-            <h2 id="home-catalog-title">在售商品</h2>
-            <Link className="lm-section-more" to={`/products?sort=${sort}`}>
-              查看全部 <ArrowRight size={15} aria-hidden="true" />
+    <>
+      <Cover products={products} onPick={open} />
+      <section className="lm-container home-section home-shelf" aria-labelledby="home-shelf-title">
+        <div className="home-shelf-head">
+          <h2 id="home-shelf-title">日常精选</h2>
+          <div className="home-shelf-tools">
+            <label className="home-sort">
+              {sorts.find(([value]) => value === sort)?.[1]}<ChevronDown size={15} />
+              <select aria-label="排序" value={sort} onChange={(event) => { setSort(event.target.value); setBatch(0); }}>
+                {sorts.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+            <Link to={sort === "featured" ? "/products" : `/products?sort=${sort}`}>
+              查看全部 <ArrowRight size={17} strokeWidth={1.6} />
             </Link>
-            {shelf.refreshing && (
-              <span className="lm-refresh-note" role="status">正在更新…</span>
-            )}
-          </div>
-          <label className="lm-sort-select">
-            <span className="lm-filter-label">排序</span>
-            <select value={sort} onChange={(event) => setSort(event.target.value as HomeSort)}>
-              {homeSorts.map(({ value, label }) => (
-                <option key={value} value={value}>{label}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <div className="lm-shelf-region" aria-busy={shelf.refreshing || undefined}>
-          {shelf.error && shelf.data && shelf.stale ? (
-            <div className="lm-stale-banner" role="alert">
-              <div className="lm-stale-copy">
-                <strong>当前显示上次结果</strong>
-                <span>{shelf.error}</span>
-              </div>
-              <button type="button" className="lm-btn compact" onClick={shelf.reload}>
-                重试
-              </button>
-            </div>
-          ) : (
-            <ResourceState loading={shelf.loading} error={shelf.error} retry={shelf.reload} />
-          )}
-          {shelf.data &&
-            (shelf.data.items.length > 0 ? (
-              <div className={shelf.stale && !shelf.refreshing ? "lm-grid-stale" : undefined}>
-                <ProductsGrid products={shelf.data.items} eager />
-              </div>
-            ) : (
-              !shelf.error && <Empty title="暂无在售商品" />
-            ))}
-        </div>
-      </section>
-
-      <section
-        className="lm-home-band lm-home-offers"
-        id="home-offers"
-        tabIndex={-1}
-        aria-labelledby="home-offers-title"
-      >
-        <h2 id="home-offers-title">热销与优惠</h2>
-        <div className="lm-offer-body">
-          <div className="lm-offer-lead">
-            {lead ? (
-              <>
-                <div className="lm-offer-info">
-                  <h3>热销单品</h3>
-                  <Link to={`/products/${lead.id}`} className="lm-offer-title">
-                    {lead.title}
-                  </Link>
-                  <strong className="lm-price lm-offer-price">
-                    {money(lead.minPriceCents)}
-                    {lead.maxPriceCents > lead.minPriceCents && <small> 起</small>}
-                  </strong>
-                  {lead.subtitle && <span className="lm-offer-sub">{lead.subtitle}</span>}
-                </div>
-                {leadSoldOut ? (
-                  <Link className="lm-btn lm-offer-cta" to={`/products/${lead.id}`}>
-                    暂时售罄 · 查看详情 <ArrowRight size={14} aria-hidden="true" />
-                  </Link>
-                ) : singleSku ? (
-                  <button
-                    type="button"
-                    className="lm-btn lm-offer-cta"
-                    disabled={authLoading || quickAdd.busy}
-                    onClick={handleQuickAdd}
-                  >
-                    <ShoppingBag size={14} aria-hidden="true" />
-                    {quickAdd.busy
-                      ? "加入中…"
-                      : `加入购物袋 · ${singleSku.specSummary} · ${money(singleSku.priceCents)}`}
-                  </button>
-                ) : (
-                  <Link className="lm-btn lm-offer-cta" to={`/products/${lead.id}`}>
-                    选择规格后购买 <ArrowRight size={14} aria-hidden="true" />
-                  </Link>
-                )}
-              </>
-            ) : leadRes.error ? (
-              <ResourceState error={leadRes.error} retry={leadRes.reload} />
-            ) : (
-              <span className="lm-muted">
-                {leadRes.loading ? "正在加载热销单品…" : "浏览落木全部在售日常器物"}
-              </span>
-            )}
-          </div>
-
-          <div className="lm-offer-coupons" aria-labelledby="home-coupons-title">
-            <h3 id="home-coupons-title">商城优惠券</h3>
-            <ResourceState {...couponResource} retry={couponResource.reload} />
-            {couponResource.data && coupons.length === 0 && <p className="lm-muted">暂无可用优惠券。</p>}
-            <ul>
-              {coupons.slice(0, 3).map((coupon) => {
-                const isCopied = copy.copied === coupon.code;
-                return (
-                  <li className="lm-voucher" key={coupon.code}>
-                    <strong className="lm-voucher-val">{couponValue(coupon)}</strong>
-                    <span className="lm-voucher-cond">
-                      {coupon.minOrderCents > 0 ? `满 ${money(coupon.minOrderCents)}` : "无门槛"}
-                      {coupon.maxDiscountCents !== null && ` · 最高减 ${money(coupon.maxDiscountCents)}`}
-                      {" · 至 "}
-                      {date(coupon.endsAt)}
-                    </span>
-                    <code className="lm-voucher-code">{coupon.code}</code>
-                    <button
-                      type="button"
-                      className="lm-voucher-btn"
-                      disabled={copy.busy}
-                      aria-label={`复制优惠码 ${coupon.code}`}
-                      onClick={() => copy.copy(coupon.code)}
-                    >
-                      {isCopied ? (
-                        <>
-                          <Check size={12} aria-hidden="true" />
-                          已复制
-                        </>
-                      ) : (
-                        <>
-                          <Copy size={12} aria-hidden="true" />
-                          复制
-                        </>
-                      )}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
           </div>
         </div>
-        {(quickAdd.error || quickAdd.notice || copy.error || copy.copied) && (
-          <div className="lm-home-feedback">
-            <Feedback
-              error={quickAdd.error || copy.error}
-              notice={
-                quickAdd.notice || (copy.copied ? `优惠码 ${copy.copied} 已复制，结算页可直接粘贴使用。` : undefined)
-              }
-            />
-          </div>
+        <ResourceState {...shelf} retry={shelf.reload} />
+        {shelf.data && !list.length && <Empty title="暂无在售商品" />}
+        <div className="home-grid" aria-live="polite" aria-busy={shelf.loading}>
+          {list.slice(start, start + 4).map((item) => <Goods key={item.id} item={item} open={() => open(item.id)} />)}
+        </div>
+        {list.length > 4 && (
+          <button type="button" className="home-more" onClick={() => setBatch(start === 0 ? 1 : 0)}>
+            <RefreshCw size={15} strokeWidth={1.5} /> 换一组
+          </button>
         )}
       </section>
-
-      <section className="lm-home-band" aria-label="其余在售商品">
-        <SectionHeading title="其余在售商品" to="/products" />
-        <p className="lm-section-note">上方主题与货架之外的在售商品，可直接进入目录继续筛选。</p>
-        <ResourceState {...catalog} retry={catalog.reload} />
-        {catalog.data &&
-          (moreItems.length > 0 ? (
-            <ProductsGrid products={moreItems} eager />
-          ) : (
-            <Empty title="其余商品已在上方展示" />
-          ))}
-      </section>
-
-      <section className="lm-home-band lm-commitments" aria-label="服务与会员权益">
-        {commitments.map((item) => (
-          <div key={item.title} className="lm-commitment">
-            <h3>{item.title}</h3>
-            <p>{item.detail}</p>
-          </div>
-        ))}
-      </section>
-    </div>
+      <MoreStories />
+      <Offers />
+      <div className="home-services lm-container">
+        <div><Truck /><span><strong>全场免运费</strong>无需凑单，单件也包邮</span></div>
+        <div><Package /><span><strong>库存保留 30 分钟</strong>下单后请在半小时内完成支付</span></div>
+        <div>
+          <Ticket />
+          <span><strong>会员折扣</strong><span>累计实付满 ¥500 享 98 折，</span><span>满 ¥2,000 享 95 折</span></span>
+        </div>
+      </div>
+      {pick && <QuickShop key={pick.id} pick={pick} onClose={() => {
+        setPick(null);
+        if (params.has("pick")) {
+          const next = new URLSearchParams(params);
+          for (const key of ["pick", "sku", "qty"]) next.delete(key);
+          setParams(next, { replace: true });
+        }
+      }} />}
+    </>
   );
 }

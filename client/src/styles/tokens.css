@@ -1,3 +1,10 @@
+/* 落木 · LUOMU 设计令牌
+ *
+ * 商城与后台共享同一套色温、字号、间距、圆角与动效。首页「给书桌留点白」
+ * 确立的方向在此固化为站点级变量：日光下的浅墙、橡木与陶釉提供暖色，
+ * 商品与文字仍留在白纸上。页面样式只允许引用这里的声音，不再自行定义色值。
+ */
+
 @font-face {
   font-family: "Manrope";
   font-style: normal;
@@ -16,62 +23,119 @@
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
+/* 本地 Noto Serif SC 子集，仅含落木品牌与固定场景标题使用的 17 个字形。
+ * 授权见 /fonts/NotoSerifSC-OFL.txt。新增固定宋体标题前先补足字形。 */
+@font-face {
+  font-family: "Luomu Serif";
+  src: url("/fonts/luomu-home-serif.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 200 900;
+  font-display: swap;
+}
+
 :root {
-  /* Typography */
+  /* 字体 */
   --lm-font: "Manrope", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
   --lm-latin: "Manrope", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  --lm-serif: "Luomu Serif", "Songti SC", "STZhongsong", "STSong", "SimSun", serif;
   --lm-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
 
-  /* Surfaces */
+  /* 面层：白纸、暖灰工作区、纸感图底 */
   --lm-bg: #ffffff;
-  --lm-page: #f7f7f8;
+  --lm-page: #f8f7f4;
   --lm-surface: #ffffff;
-  --lm-soft: #f5f5f7;
-  --lm-soft-hover: #ebebee;
+  --lm-soft: #f6f5f2;
+  --lm-soft-hover: #eeede7;
   --lm-tile: #f4f3ef;
+  --lm-sand: #ece6dc;
 
-  /* Text & Hairlines (all text tokens >= 4.5:1 against their ground) */
-  --lm-ink: #18181b;
-  --lm-ink-secondary: #3f3f46;
-  --lm-muted: #5c5c66;
-  --lm-placeholder: #686872;
-  --lm-line: #e4e4e7;
-  --lm-line-subtle: #f0f0f2;
-  --lm-line-strong: #d4d4d8;
+  /* 文字与分隔（正文与辅助文字均 >= 4.5:1） */
+  --lm-ink: #28271f;
+  --lm-ink-secondary: #45443b;
+  --lm-muted: #666459;
+  --lm-placeholder: #6f6d61;
+  --lm-line: #e7e6df;
+  --lm-line-subtle: #f0efe9;
+  --lm-line-strong: #c8c6ba;
+  --lm-line-field: #aeaca0;
 
-  /* Primary Controls */
-  --lm-primary: #18181b;
-  --lm-primary-hover: #27272a;
+  /* 控件：墨色主按钮与悬停的橡木褐 */
+  --lm-primary: #302e27;
+  --lm-primary-hover: #534838;
   --lm-primary-ink: #ffffff;
 
-  /* Retail Price & Voucher Accent */
-  --lm-promo: #c23a2b;
-  --lm-promo-hover: #a52f22;
-  --lm-promo-soft: #fdf2f0;
-  --lm-promo-line: #e6b8b2;
+  /* 品牌印记与陶红：只用于关键价格、优惠、已收藏与购物袋角标 */
+  --lm-brand: #784535;
+  --lm-promo: #a0412e;
+  --lm-promo-hover: #86362a;
+  --lm-promo-soft: #fbf3f0;
+  --lm-promo-line: #e6c8c0;
 
-  /* Semantic Statuses */
+  /* 语义状态：保留明确含义，永远配文字或图标 */
   --lm-success: #15803d;
-  --lm-success-soft: #ecfdf3;
-  --lm-success-line: #bbf7d0;
-  --lm-warning: #b45309;
-  --lm-warning-soft: #fffbeb;
-  --lm-warning-line: #fde68a;
-  --lm-danger: #b91c1c;
-  --lm-danger-soft: #fef2f2;
-  --lm-danger-line: #fecaca;
-  --lm-neutral-soft: #f4f4f5;
+  --lm-success-soft: #f1f8f2;
+  --lm-success-line: #cddfd2;
+  --lm-warning: #96601a;
+  --lm-warning-soft: #fbf5ea;
+  --lm-warning-line: #e6d6bd;
+  --lm-danger: #a8321f;
+  --lm-danger-soft: #fbf2f0;
+  --lm-danger-line: #e8c9c2;
+  --lm-neutral-soft: #f2f1ec;
 
-  /* Geometry & Elevation */
+  /* 字号：固定宋体标题与无衬线正文分开取用 */
+  --lm-text-xs: 13px;
+  --lm-text-sm: 14px;
+  --lm-text: 15px;
+  --lm-text-lg: 16px;
+  --lm-title-sm: 18px;
+  --lm-title-md: 22px;
+  --lm-title-lg: 28px;
+  --lm-title-xl: 34px;
+  --lm-admin-title: 24px;
+  --lm-weight: 400;
+  --lm-weight-medium: 500;
+  --lm-weight-semi: 600;
+  --lm-leading-tight: 1.3;
+  --lm-leading-title: 1.4;
+  --lm-leading-body: 1.65;
+  --lm-tracking-cjk: 0.01em;
+  --lm-tracking-brand: 0.06em;
+
+  /* 间距：4 / 8 / 12 / 16 / 24 内距，32 / 48 / 64 / 80 区块 */
+  --lm-space-1: 4px;
+  --lm-space-2: 8px;
+  --lm-space-3: 12px;
+  --lm-space-4: 16px;
+  --lm-space-5: 24px;
+  --lm-space-6: 32px;
+  --lm-space-7: 48px;
+  --lm-space-8: 64px;
+  --lm-space-9: 80px;
+
+  /* 版心：1440px 时左右各留 90px，最宽 1540px */
+  --lm-edge: clamp(20px, 6.25vw, 140px);
+  --lm-content: 1540px;
+  --lm-content-narrow: 1180px;
+  --lm-form: 440px;
+
+  /* 几何：方图 4px、按钮 4–6px、弹窗 8px */
   --lm-radius-xs: 4px;
-  --lm-radius-sm: 6px;
-  --lm-radius: 8px;
-  --lm-radius-lg: 12px;
+  --lm-radius-sm: 5px;
+  --lm-radius: 6px;
+  --lm-radius-lg: 8px;
   --lm-radius-pill: 999px;
-  --lm-shadow-sm: 0 1px 2px rgb(24 24 27 / 5%);
-  --lm-shadow-md: 0 10px 28px -6px rgb(24 24 27 / 10%), 0 2px 6px rgb(24 24 27 / 4%);
-  --lm-shadow-drawer: -12px 0 36px rgb(24 24 27 / 12%);
+
+  /* 只有真正悬浮的菜单、提示与弹窗才带投影 */
+  --lm-shadow-sm: 0 1px 2px rgb(40 39 31 / 6%);
+  --lm-shadow-md: 0 18px 44px -20px rgb(40 39 31 / 26%), 0 2px 8px rgb(40 39 31 / 6%);
+  --lm-shadow-drawer: -18px 0 44px -18px rgb(40 39 31 / 22%);
+
+  /* 动效 */
   --lm-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --lm-dur-control: 170ms;
+  --lm-dur-overlay: 220ms;
+  --lm-dur-scene: 400ms;
 
   color-scheme: light;
   font-family: var(--lm-font);
@@ -79,6 +143,18 @@
   color: var(--lm-ink);
   background: var(--lm-bg);
   scrollbar-color: var(--lm-line-strong) transparent;
+}
+
+@media (max-width: 1340px) {
+  :root {
+    --lm-edge: 4vw;
+  }
+}
+
+@media (max-width: 680px) {
+  :root {
+    --lm-edge: 5vw;
+  }
 }
 
 *,
@@ -95,6 +171,7 @@ body {
   margin: 0;
   background: var(--lm-bg);
   color: var(--lm-ink);
+  line-height: var(--lm-leading-body);
 }
 
 button,
@@ -117,9 +194,10 @@ textarea {
 
 ::selection {
   color: var(--lm-ink);
-  background: #f5d3ce;
+  background: #f0ddd6;
 }
 
+/* 焦点环自带留白，避免被圆角容器裁掉 */
 :focus-visible {
   outline: 2px solid var(--lm-ink);
   outline-offset: 2px;

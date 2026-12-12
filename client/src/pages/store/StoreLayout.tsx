@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, RefObject } from "react";
 import {
   ArrowUpRight,
   ChevronDown,
+  Heart,
   Menu,
   Search,
   ShoppingBag,
+  UserRound,
   X,
 } from "lucide-react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router";
@@ -107,8 +109,88 @@ function SearchBar({
   );
 }
 
+/** 账户菜单：匿名时给出登录与注册，登录后给出个人中心、订单与退出。 */
+function AccountMenu({
+  open,
+  setOpen,
+  anchorRef,
+}: {
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  anchorRef: RefObject<HTMLDivElement | null>;
+}) {
+  const { user, loading, logout } = useStore();
+  const navigate = useNavigate();
+  const signout = useAction();
+
+  function handleSignOut() {
+    void signout.run(async () => {
+      await logout();
+      setOpen(false);
+      navigate("/");
+    });
+  }
+
+  if (!loading && user) {
+    return (
+      <div className="lm-account-wrap" ref={anchorRef}>
+        <Link to="/account" className="lm-user-chip">
+          <span>{user.nickname}</span>
+          <b>{memberTier[user.memberTier]}</b>
+        </Link>
+        <button
+          type="button"
+          className="lm-account-caret"
+          aria-label="展开账户菜单"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          <ChevronDown size={15} />
+        </button>
+        {open && (
+          <nav className="lm-popover" aria-label="账户操作">
+            <Link to="/account">个人中心</Link>
+            <Link to="/orders">我的订单</Link>
+            <Link to="/account?tab=favorites">我的收藏</Link>
+            <button type="button" disabled={signout.busy} onClick={handleSignOut}>
+              退出登录
+            </button>
+            <Feedback error={signout.error} />
+          </nav>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div ref={anchorRef}>
+      <button
+        type="button"
+        className="lm-account-trigger"
+        aria-label="账户与订单"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <UserRound size={21} strokeWidth={1.6} aria-hidden="true" />
+      </button>
+      {open && (
+        <nav className="lm-popover" aria-label="账户操作">
+          <div className="lm-auth-group">
+            <Link to="/login">登录</Link>
+            <span aria-hidden="true">/</span>
+            <Link to="/register">注册</Link>
+          </div>
+          <Link to="/orders">我的订单</Link>
+          <Link to="/account?tab=favorites">我的收藏</Link>
+        </nav>
+      )}
+    </div>
+  );
+}
+
 export function StoreLayout() {
-  const { categories, user, loading, cartCount, logout } = useStore();
+  const { categories, user, cartCount, logout } = useStore();
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileSearch, setMobileSearch] = useState(false);
@@ -117,10 +199,23 @@ export function StoreLayout() {
   const accountRef = useRef<HTMLDivElement>(null);
   const signout = useAction();
 
+  function handleSignOut() {
+    void signout.run(async () => {
+      await logout();
+      setAccountOpen(false);
+      setMenuOpen(false);
+      navigate("/");
+    });
+  }
+
   const topCategories = categories.filter(({ parentId }) => parentId === null);
   const params = new URLSearchParams(location.search);
   const keyword = location.pathname === "/products" ? params.get("keyword") ?? "" : "";
-  const showHotTerms = location.pathname === "/" || location.pathname === "/products";
+  const home = location.pathname === "/";
+  const activeCategory = location.pathname === "/products" ? Number(params.get("categoryId")) : NaN;
+  const allProducts =
+    location.pathname === "/products" && !params.get("categoryId") && !params.get("keyword") && !params.get("topic");
+  const showHotTerms = home || location.pathname === "/products";
 
   const prevPathname = useRef(location.pathname);
 
@@ -150,17 +245,8 @@ export function StoreLayout() {
     };
   }, [accountOpen]);
 
-  function handleSignOut() {
-    void signout.run(async () => {
-      await logout();
-      setAccountOpen(false);
-      setMenuOpen(false);
-      navigate("/");
-    });
-  }
-
   return (
-    <div className="store-root">
+    <div className={home ? "store-root is-home" : "store-root"}>
       <a className="lm-skip" href="#store-main">
         跳转到主要内容
       </a>
@@ -185,28 +271,43 @@ export function StoreLayout() {
             </Link>
           </div>
 
+          <nav className="lm-primary-nav" aria-label="商品分类导航">
+            <Link to="/" aria-current={home ? "page" : undefined}>
+              首页
+            </Link>
+            <Link to="/products" aria-current={allProducts ? "page" : undefined}>
+              全部商品
+            </Link>
+            {topCategories.map(({ id, name }) => (
+              <Link key={id} to={`/products?categoryId=${id}`} aria-current={activeCategory === id ? "page" : undefined}>
+                {name}
+              </Link>
+            ))}
+          </nav>
+
           <div className="lm-header-center">
             <SearchBar key={keyword} initial={keyword} suggestions={showHotTerms} />
           </div>
 
           <div className="lm-header-tools">
-            {!showHotTerms && (
-              <button
-                type="button"
-                className="lm-icon-btn lm-mobile-only"
-                aria-label="打开搜索"
-                aria-expanded={mobileSearch}
-                onClick={() => setMobileSearch((open) => !open)}
-              >
-                {mobileSearch ? <X size={20} /> : <Search size={20} />}
-              </button>
-            )}
-
-            <Link
-              to="/cart"
-              className="lm-bag-link"
-              aria-label={`购物袋，${cartCount} 件商品`}
+            <button
+              type="button"
+              className="lm-icon-btn lm-search-toggle"
+              aria-label="打开搜索"
+              aria-expanded={mobileSearch}
+              onClick={() => setMobileSearch((open) => !open)}
             >
+              {mobileSearch ? <X size={20} /> : <Search size={20} />}
+            </button>
+
+            <div className="lm-account-slot">              <AccountMenu open={accountOpen} setOpen={setAccountOpen} anchorRef={accountRef} />
+            </div>
+
+            <Link className="lm-wishlist" to="/account?tab=favorites" aria-label="我的收藏">
+              <Heart size={21} strokeWidth={1.6} aria-hidden="true" />
+            </Link>
+
+            <Link to="/cart" className="lm-bag-link" aria-label={`购物袋，${cartCount} 件商品`}>
               <ShoppingBag size={19} aria-hidden="true" />
               <span className="lm-bag-label">购物袋</span>
               {cartCount > 0 && (
@@ -215,57 +316,15 @@ export function StoreLayout() {
                 </em>
               )}
             </Link>
-
-            <Link to="/orders" className="lm-tool-link">
-              我的订单
-            </Link>
-
-            <div className="lm-account-slot" ref={accountRef}>
-              {!loading &&
-                (user ? (
-                  <div className="lm-account-wrap">
-                    <Link to="/account" className="lm-user-chip">
-                      <span>{user.nickname}</span>
-                      <b>{memberTier[user.memberTier]}</b>
-                    </Link>
-                    <button
-                      type="button"
-                      className="lm-account-caret"
-                      aria-label="展开账户菜单"
-                      aria-expanded={accountOpen}
-                      onClick={() => setAccountOpen((open) => !open)}
-                    >
-                      <ChevronDown size={15} />
-                    </button>
-                    {accountOpen && (
-                      <nav className="lm-popover" aria-label="账户操作">
-                        <Link to="/account">个人中心</Link>
-                        <Link to="/orders">我的订单</Link>
-                        <Link to="/account?tab=favorites">我的收藏</Link>
-                        <button type="button" disabled={signout.busy} onClick={handleSignOut}>
-                          退出登录
-                        </button>
-                        <Feedback error={signout.error} />
-                      </nav>
-                    )}
-                  </div>
-                ) : (
-                  <div className="lm-auth-group">
-                    <Link to="/login">登录</Link>
-                    <span aria-hidden="true">/</span>
-                    <Link to="/register">注册</Link>
-                  </div>
-                ))}
-            </div>
           </div>
         </div>
 
-        {(showHotTerms || mobileSearch) && (
+        {mobileSearch && (
           <div className="lm-mobile-search lm-container">
             <SearchBar
               key={keyword}
               initial={keyword}
-              autoFocus={mobileSearch && !showHotTerms}
+              autoFocus={mobileSearch}
               suggestions={showHotTerms}
               compact
               onSubmit={() => setMobileSearch(false)}

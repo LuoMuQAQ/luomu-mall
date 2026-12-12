@@ -25,6 +25,8 @@ import { CustomersPage, LogsPage } from "./CustomerPages";
 import { EmailsPage, OrdersPage, ReviewsPage } from "./OrderPages";
 import { Feedback } from "./ui";
 import "../../styles/admin.css";
+import "../../styles/admin-catalog.css";
+import "../../styles/admin-records.css";
 
 const DashboardPage = lazy(() => import("./DashboardPage"));
 

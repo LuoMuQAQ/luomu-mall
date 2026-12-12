@@ -1,12 +1,13 @@
-import { ArrowRight, Clock, Search } from "lucide-react";
+import { ArrowRight, Clock, Search, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { api, ApiError, message, query, useAction } from "../../lib/api";
 import type { Page } from "../../lib/api";
 import { countdown, date, money, number, orderStatus } from "../../lib/format";
-import { ConfirmReceipt } from "./OrderControls";
+import { CopyOrderNo, ConfirmReceipt } from "./OrderControls";
 import {
   orderAmountLabel,
+  orderItemSummary,
   paymentDeadline,
   useExpiryRefresh,
   useOrderClock,
@@ -69,16 +70,16 @@ export function OrdersPage() {
   }
 
   return (
-    <section className="lm-container lm-page lm-orders">
-      <header className="lm-page-head">
-        <div>
+    <section className="lm-container narrow lm-page acc-orders">
+      <header className="acc-orders-head">
+        <div className="acc-orders-title">
           <h1>我的订单</h1>
-          <p>查看支付倒计时、发货物流、邮件回执与历史订单。</p>
+          <p className="acc-orders-count">
+            {data ? `共 ${number(data.total)} 笔订单` : "\u00a0"}
+          </p>
         </div>
-      </header>
 
-      <div className="lm-order-bar">
-        <nav className="lm-tabs" aria-label="按订单状态筛选">
+        <nav className="lm-tabs acc-filter" aria-label="按订单状态筛选">
           {statuses.map((value) => (
             <Link
               key={value}
@@ -91,7 +92,7 @@ export function OrdersPage() {
         </nav>
 
         <form
-          className="lm-order-search"
+          className="acc-search"
           role="search"
           aria-label="搜索订单"
           onSubmit={(event) => {
@@ -101,26 +102,32 @@ export function OrdersPage() {
             setParams(filterUrl(status, value));
           }}
         >
-          <div className="lm-inline-input">
-            <Search size={15} aria-hidden="true" />
+          <span className="acc-search-field">
+            <Search size={16} aria-hidden="true" />
             <input
               type="search"
               name="keyword"
               aria-label="订单号或商品名"
-              placeholder="搜索订单号或商品名"
+              placeholder="订单号或商品名"
               maxLength={160}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
             />
-          </div>
-          <button className="lm-btn compact">搜索</button>
+          </span>
+          <button className="lm-btn compact acc-search-submit" type="submit">
+            搜索
+          </button>
           {keyword && (
-            <Link className="lm-text-btn" to={"/orders" + filterUrl(status, "")}>
-              清除
+            <Link
+              className="acc-search-clear"
+              to={"/orders" + filterUrl(status, "")}
+              aria-label={`清除搜索关键词 ${keyword}`}
+            >
+              <X size={15} aria-hidden="true" />
             </Link>
           )}
         </form>
-      </div>
+      </header>
 
       <Feedback error={action.error} notice={action.notice} />
       <ResourceState
@@ -150,51 +157,55 @@ export function OrdersPage() {
           </Empty>
         ) : (
           <>
-            <div className="lm-order-list">
+            <div className="acc-order-list">
               {data.items.map((order) => {
                 const pending = order.status === "PENDING_PAYMENT";
                 const seconds = pending ? (paymentDeadline(order) - now) / 1000 : 0;
                 const canPay = pending && seconds > 0;
                 return (
-                  <article className="lm-surface lm-order-card" key={order.orderNo}>
-                    <header className="lm-order-head">
-                      <div>
-                        <span>订单号</span> <strong>{order.orderNo}</strong>
-                      </div>
-                      <time dateTime={order.createdAt}>{date(order.createdAt)}</time>
+                  <article className="acc-order" key={order.orderNo} data-status={order.status}>
+                    <div className="acc-order-meta">
+                      <CopyOrderNo orderNo={order.orderNo} />
+                      <time className="acc-order-time" dateTime={order.createdAt}>
+                        {date(order.createdAt)}
+                      </time>
                       <span className="lm-status-pill" data-status={order.status}>
                         {orderStatus[order.status]}
                       </span>
-                    </header>
+                    </div>
 
-                    <div className="lm-order-body">
-                      <div className="lm-order-title-col">
-                        <h2>{order.firstProductTitle ?? "未记录商品"}</h2>
-                        <p className="lm-muted">共 {number(Number(order.itemCount ?? 0))} 件商品</p>
+                    <div className="acc-order-main">
+                      <div className="acc-order-prod">
+                        <h2 className="acc-order-title">
+                          <Link to={`/orders/${encodeURIComponent(order.orderNo)}`}>
+                            {order.firstProductTitle ?? "未记录商品"}
+                          </Link>
+                        </h2>
+                        <p className="acc-order-sub">{orderItemSummary(order.itemCount)}</p>
                         {pending && (
-                          <div className="lm-order-clock-row">
+                          <p className="acc-order-clock">
                             {canPay ? (
-                              <span className="lm-clock" role="timer">
-                                <Clock size={14} aria-hidden="true" /> 剩余支付时间{" "}
-                                <strong>{countdown(seconds)}</strong>
+                              <span className="acc-clock" role="timer">
+                                <Clock size={13} aria-hidden="true" />
+                                剩余支付时间 <strong>{countdown(seconds)}</strong>
                               </span>
                             ) : (
-                              <span className="lm-clock" role="status">
+                              <span className="acc-clock is-expired" role="status">
                                 支付已超时，等待系统自动取消
                               </span>
                             )}
-                          </div>
+                          </p>
                         )}
                       </div>
 
-                      <div className="lm-order-amount">
-                        <span className="lm-muted">{orderAmountLabel(order)}</span>
-                        <strong className="lm-price">{money(order.payableAmountCents)}</strong>
+                      <div className="acc-order-sum">
+                        <span className="acc-label">{orderAmountLabel(order)}</span>
+                        <strong className="acc-money">{money(order.payableAmountCents)}</strong>
                       </div>
 
-                      <div className="lm-order-actions">
+                      <div className="acc-order-actions">
                         {order.status === "SHIPPED" && (
-                          <div className="lm-order-control">
+                          <div className="acc-order-control">
                             <ConfirmReceipt
                               onConfirm={() => receive(order.orderNo)}
                               disabled={action.busy}
@@ -204,8 +215,8 @@ export function OrdersPage() {
                         <Link
                           className={
                             canPay
-                              ? "lm-btn primary compact lm-order-link"
-                              : "lm-btn compact lm-order-link"
+                              ? "lm-btn primary compact acc-order-link"
+                              : "lm-btn compact acc-order-link"
                           }
                           to={`/orders/${encodeURIComponent(order.orderNo)}`}
                           aria-label={`${canPay ? "去付款" : "查看详情"}，订单 ${order.orderNo}`}

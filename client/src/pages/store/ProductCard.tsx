@@ -1,20 +1,12 @@
-import { ArrowRight, Backpack, BookOpen, Heart, House, Laptop, Utensils } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
+import { Heart, Plus } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { useAction } from "../../lib/api";
 import { money, number } from "../../lib/format";
+import { ProductPhoto } from "../../components/ProductPhoto";
 import { useStore } from "./StoreContext";
-import { Feedback, ProductImage, Rating } from "./StoreUI";
+import { Feedback, Rating } from "./StoreUI";
 import type { ProductSummary } from "./types";
-
-export const categoryIcons: Partial<Record<string, LucideIcon>> = {
-  "tech-office": Laptop,
-  "home-living": House,
-  "carry-wear": Backpack,
-  "kitchen-table": Utensils,
-  "stationery-books": BookOpen,
-};
 
 export function FavoriteButton({ id, labeled = false }: { id: number; labeled?: boolean }) {
   const { favoriteIds, favoritePending, toggleFavorite } = useStore();
@@ -38,10 +30,23 @@ export function FavoriteButton({ id, labeled = false }: { id: number; labeled?: 
   );
 }
 
-export function ProductCard({ product, eager = false }: { product: ProductSummary; eager?: boolean }) {
+/**
+ * 商品卡：方图、留白、名称与价格组成同一套基线。
+ * 图片和标题进入详情，右下角独立的加号按钮打开快捷选购。
+ */
+export function ProductCard({
+  product,
+  eager = false,
+  onQuickShop,
+  compact = false,
+}: {
+  product: ProductSummary;
+  eager?: boolean;
+  onQuickShop?: (id: number) => void;
+  compact?: boolean;
+}) {
   const {
     id,
-    coverUrl,
     title,
     subtitle,
     minPriceCents,
@@ -55,10 +60,10 @@ export function ProductCard({ product, eager = false }: { product: ProductSummar
   const soldOut = totalStock <= 0;
 
   return (
-    <article className="lm-card">
+    <article className={compact ? "lm-card compact" : "lm-card"}>
       <div className="lm-card-stage">
         <Link to={`/products/${id}`} className="lm-card-media" aria-label={`查看 ${title}`}>
-          <ProductImage src={coverUrl} eager={eager} />
+          <ProductPhoto product={product} eager={eager} />
         </Link>
         {soldOut && <span className="lm-card-stock">暂时售罄</span>}
         <FavoriteButton id={id} />
@@ -69,14 +74,30 @@ export function ProductCard({ product, eager = false }: { product: ProductSummar
             {title}
           </Link>
         </h3>
-        <p className="lm-card-sub" title={subtitle ?? undefined}>
-          {subtitle || "落木日常百货"}
-        </p>
+        {!compact && (
+          <p className="lm-card-sub" title={subtitle ?? undefined}>
+            {subtitle || "落木日常百货"}
+          </p>
+        )}
         <div className="lm-card-foot">
           <strong className="lm-price">
-            {money(minPriceCents)}
+            {money(minPriceCents).replace(/\.00$/, "")}
             {maxPriceCents > minPriceCents && <small> 起</small>}
           </strong>
+          {onQuickShop ? (
+            <button
+              type="button"
+              className="lm-card-add"
+              aria-label={`选择${title}的规格`}
+              aria-haspopup="dialog"
+              disabled={soldOut}
+              onClick={() => onQuickShop(id)}
+            >
+              <Plus size={18} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+        {!compact && (
           <span className="lm-card-stats">
             {reviewCount > 0 && (
               <span className="lm-card-rating-group">
@@ -86,44 +107,26 @@ export function ProductCard({ product, eager = false }: { product: ProductSummar
             )}
             <span className="lm-card-sales">已售 {number(salesCount)}</span>
           </span>
-        </div>
+        )}
       </div>
     </article>
   );
 }
 
-export function ProductsGrid({ products, eager = false }: { products: ProductSummary[]; eager?: boolean }) {
+export function ProductsGrid({
+  products,
+  eager = false,
+  onQuickShop,
+}: {
+  products: ProductSummary[];
+  eager?: boolean;
+  onQuickShop?: (id: number) => void;
+}) {
   return (
     <div className="lm-grid">
       {products.map((product) => (
-        <ProductCard key={product.id} product={product} eager={eager} />
+        <ProductCard key={product.id} product={product} eager={eager} onQuickShop={onQuickShop} />
       ))}
-    </div>
-  );
-}
-
-export function SectionHeading({
-  title,
-  to,
-  actionLabel = "查看全部",
-  controls,
-}: {
-  title: string;
-  to?: string;
-  actionLabel?: string;
-  controls?: React.ReactNode;
-}) {
-  return (
-    <div className="lm-section-head">
-      <h2>{title}</h2>
-      <div className="lm-section-right">
-        {controls}
-        {to && (
-          <Link className="lm-section-more" to={to}>
-            {actionLabel} <ArrowRight size={15} aria-hidden="true" />
-          </Link>
-        )}
-      </div>
     </div>
   );
 }
