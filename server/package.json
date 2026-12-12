@@ -3,12 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --watch src/index.ts",
+    "dev": "node --watch-path=src src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
     "db:init": "node src/scripts/initDb.ts",
-    "test:unit": "node --test test/unit.test.mjs",
+    "test:unit": "node --test test/unit.test.mjs test/round2-unit.test.mjs",
     "test:integration": "node --test test/integration.test.mjs"
   },
   "dependencies": {

@@ -20,6 +20,14 @@ import { Link } from "react-router";
 import { ProductPhoto } from "../../components/ProductPhoto";
 import { query, useResource } from "../../lib/api";
 import {
+  formatRatePer100Views,
+  noViewDataHint,
+  rateMetricLabel,
+  rateMetricShortLabel,
+  ratePer100ViewsExplain,
+  ratePer100ViewsParts,
+} from "../../lib/reportMetric";
+import {
   DataTable,
   ExportLink,
   FilterForm,
@@ -48,6 +56,7 @@ interface Report {
     soldQty: number;
     gmvCents: number;
     grossProfitCents: number;
+    paidOrders: number;
     conversionPct: number;
     viewCount: number;
     activeRecord: number;
@@ -111,6 +120,9 @@ export default function DashboardPage() {
   const lowStockAlert = Boolean(data && data.lowStockCount > 0);
   const rangeText = `${range.from} 至 ${range.to}`;
   const dataRangeText = data ? `${data.range.from} 至 ${data.range.to}` : rangeText;
+  const overviewRate = data
+    ? ratePer100ViewsParts(data.overview.paidOrders, data.overview.productViews)
+    : null;
   const lowStockHref = lowStockAlert ? "/admin/products?lowStock=1" : "/admin/products";
 
   function usePreset(next: "7d" | "30d") {
@@ -245,11 +257,26 @@ export default function DashboardPage() {
                   <span className="adc-metric-note">同期注册顾客</span>
                 </div>
                 <div className="adc-metric">
-                  <span className="adc-metric-label">下单转化率</span>
-                  <span className="adc-metric-value">{number(data.overview.conversionPct)}%</span>
-                  <span className="adc-metric-note">已支付订单 / 商品浏览</span>
+                  <span className="adc-metric-label">{rateMetricLabel}</span>
+                  <span className="adc-metric-value">
+                    {overviewRate ? (
+                      <>
+                        {overviewRate.value}
+                        <small>{" "}{overviewRate.unit}</small>
+                      </>
+                    ) : (
+                      "—"
+                    )}
+                  </span>
+                  <span className="adc-metric-note">
+                    {overviewRate ? "已支付订单 ÷ 详情浏览 × 100" : noViewDataHint}
+                  </span>
                 </div>
               </div>
+              <details className="adc-kpi-help">
+                <summary>指标口径说明</summary>
+                <p>{ratePer100ViewsExplain}</p>
+              </details>
             </section>
 
             <div className="adc-dash-main">
@@ -460,7 +487,7 @@ export default function DashboardPage() {
                 </header>
                 <div className="adc-table">
                   <DataTable
-                    headers={["商品", "销量", "成交额", "估算毛利", "转化率"]}
+                    headers={["商品", "销量", "成交额", "估算毛利", rateMetricShortLabel]}
                     align={["left", "right", "right", "right", "right"]}
                     empty="该周期没有成交商品。"
                     body={data.products.map((item) => [
@@ -488,7 +515,7 @@ export default function DashboardPage() {
                       number(item.soldQty),
                       money(item.gmvCents),
                       money(item.grossProfitCents),
-                      `${number(item.conversionPct)}%`,
+                      formatRatePer100Views(item.paidOrders, item.viewCount),
                     ])}
                   />
                 </div>

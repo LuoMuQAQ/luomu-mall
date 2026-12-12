@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { ArrowRight, Check, ChevronDown, Copy, Package, Plus, RefreshCw, Ticket, Truck } from "lucide-react";
-import { Link, useSearchParams } from "react-router";
+import { Link } from "react-router";
 import { useResource } from "../../lib/api";
 import { date, money } from "../../lib/format";
 import { ProductPhoto } from "../../components/ProductPhoto";
 import { QuickShop } from "./HomeQuickShop";
-import type { Pick } from "./HomeQuickShop";
 import { Cover, MoreStories } from "./HomeStories";
+import { useQuickPick } from "./useQuickPick";
 import { FavoriteButton, useCopyCoupon } from "./ProductCard";
 import { useStore } from "./StoreContext";
 import { couponValue, Empty, Feedback, ResourceState } from "./StoreUI";
@@ -37,7 +37,7 @@ function Goods({ item, open }: { item: ProductSummary; open: () => void }) {
         <strong className="lm-price">{money(item.minPriceCents).replace(/\.00$/, "")}
           {item.maxPriceCents > item.minPriceCents && <small> 起</small>}
         </strong>
-        <button type="button" onClick={open} disabled={item.totalStock <= 0}
+        <button type="button" onClick={open} disabled={item.totalStock <= 0} data-pick-id={item.id}
           aria-label={`选择${item.title}的规格`} aria-haspopup="dialog">
           <Plus size={19} strokeWidth={1.5} />
         </button>
@@ -81,17 +81,10 @@ function Offers() {
 }
 
 export function HomePage() {
-  const [params, setParams] = useSearchParams();
-  const [pick, setPick] = useState<Pick | null>(() => {
-    const id = Number(params.get("pick"));
-    const skuId = Number(params.get("sku"));
-    const quantity = Number(params.get("qty"));
-    return [id, skuId, quantity].every((n) => Number.isSafeInteger(n) && n > 0) && quantity <= 999
-      ? { id, skuId, quantity } : null;
-  });
   const [sort, setSort] = useState("featured");
   const [batch, setBatch] = useState(0);
   const catalog = useResource<Page<ProductSummary>>("/catalog/products?pageSize=100");
+  const { pick, open, close, clearParams } = useQuickPick(Boolean(catalog.data));
   const sorted = useResource<Page<ProductSummary>>(
     sort === "featured" ? null : `/catalog/products?pageSize=8&sort=${sort}`,
   );
@@ -103,7 +96,6 @@ export function HomePage() {
     : sorted.data?.items ?? [];
   const shelf = sort === "featured" ? catalog : sorted;
   const start = batch * 4 < list.length ? batch * 4 : 0;
-  const open = (id: number) => setPick({ id });
 
   return (
     <>
@@ -144,14 +136,7 @@ export function HomePage() {
           <span><strong>会员折扣</strong><span>累计实付满 ¥500 享 98 折，</span><span>满 ¥2,000 享 95 折</span></span>
         </div>
       </div>
-      {pick && <QuickShop key={pick.id} pick={pick} onClose={() => {
-        setPick(null);
-        if (params.has("pick")) {
-          const next = new URLSearchParams(params);
-          for (const key of ["pick", "sku", "qty"]) next.delete(key);
-          setParams(next, { replace: true });
-        }
-      }} />}
+      {pick && <QuickShop key={pick.id} pick={pick} onClose={close} onCommitted={clearParams} />}
     </>
   );
 }

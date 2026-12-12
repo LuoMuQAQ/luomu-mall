@@ -129,17 +129,19 @@ function isAmbiguousFailure(error: unknown): boolean {
   return true;
 }
 
+// 顾客能直接看懂的收尾句：先说清楚「不确定有没有提交成功」，再给出只读查单这条唯一安全路径。
+const UNCONFIRMED_ORDER = "暂时无法确认订单是否提交成功。请先查询原订单，避免重复下单。";
+const UNCONFIRMED_ORDER_AUTH =
+  "暂时无法确认订单是否提交成功。请重新登录后先查询原订单，避免重复下单。";
+
 function ambiguousFailureMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.status === 401) {
-      return "登录状态已失效，订单提交结果尚未确认。请重新登录后继续查询。";
-    }
-    return `${error.message} 未能确认订单是否已创建。`;
+    return error.status === 401 ? `登录状态已失效，${UNCONFIRMED_ORDER_AUTH}` : UNCONFIRMED_ORDER;
   }
   if (error instanceof DOMException && error.name === "AbortError") {
-    return "订单请求超时，未能确认订单是否已创建。";
+    return `提交等待超时，${UNCONFIRMED_ORDER}`;
   }
-  return "网络连接中断，未能确认订单是否已创建。";
+  return `网络连接中断，${UNCONFIRMED_ORDER}`;
 }
 
 function orderBody(payload: OrderPayload, submissionKey: string, quoteToken?: string) {
@@ -167,9 +169,19 @@ function addressBody(address: SubmissionSnapshot["address"]): string {
   ].map((value) => value.trim()).join("\u0000");
 }
 
+/** 地址发生变化时按字段给出中文名，顾客不用逐字比对两段地址就知道变了哪几项。 */
+const ADDRESS_FIELDS: { key: keyof SubmissionSnapshot["address"]; label: string }[] = [
+  { key: "recipientName", label: "收货人" },
+  { key: "phone", label: "电话" },
+  { key: "province", label: "省份" },
+  { key: "city", label: "城市" },
+  { key: "district", label: "区县" },
+  { key: "detail", label: "详细地址" },
+];
+
 function AddressConfirmation({ address }: { address?: SubmissionSnapshot["address"] }) {
   if (!address) {
-    return <p className="lm-muted">试算完成后显示本次报价的实际收货人、电话与完整地址。</p>;
+    return <p className="lm-muted">金额核算完成后，这里显示实际收货人、电话与完整地址。</p>;
   }
   return (
     <div className="lm-confirm-address lm-confirm-box" aria-live="polite">
@@ -203,17 +215,17 @@ function SubmissionQueryPanel({
       <div>
         <strong>查询原提交</strong>
         <p className="chk-note">
-          提交标识 <code>{submissionKey}</code>。这里只读查询已创建的订单，不会补交原 POST、
-          不会改动购物袋、库存或优惠券。
+          本次提交编号 <code>{submissionKey}</code>。这里只查询已经生成的订单，
+          不会再提交一次，也不会改动购物袋、库存或优惠券。
         </p>
         {checking && (
           <p className="chk-note" role="status" aria-live="polite">
-            正在查询原提交是否已生成订单…
+            正在查询这次提交是否已生成订单…
           </p>
         )}
         {lookup.status === "missing" && (
           <p className="chk-note-box" role="status">
-            暂未查到订单。原请求若仍在途中，可以稍后再次查询；订单一旦创建，查询会直接打开它。
+            还没查到订单。如果原提交仍在处理中，可以稍后再查；订单一经生成，查询会直接打开它。
           </p>
         )}
         {lookup.status === "error" && <Feedback error={lookup.text} />}
@@ -258,15 +270,15 @@ function SubmissionSummary({ pending }: { pending: PendingSubmission }) {
     return (
       <div className="lm-recovery-summary">
         <p className="lm-muted">
-          这次提交没有保存商品名称、地址正文或金额快照，只能展示当时提交的标识信息。
-          为避免把当前购物袋或默认地址误当成原购买内容，这里不读取当前页面数据。
+          这次提交没有留下商品、地址或金额记录，只能显示当时的提交编号。
+          为避免把现在的购物袋或默认地址当成原购买内容，这里不读取当前页面数据。
         </p>
         <dl>
           <div>
             <dt>购买方式</dt>
             <dd>
               {pending.payload.kind === "direct"
-                ? `立即购买 SKU ${pending.payload.skuId} × ${pending.payload.quantity}`
+                ? `立即购买 ${number(pending.payload.quantity)} 件（商品编号 ${pending.payload.skuId}）`
                 : `购物袋条目 ${pending.payload.cartItemIds.join("、")}`}
             </dd>
           </div>
@@ -328,7 +340,7 @@ function SubmissionSummary({ pending }: { pending: PendingSubmission }) {
         <div>
           <dt>原提交金额</dt>
           <dd>
-            商品 {money(snapshot.subtotalCents)} · 实付 {money(snapshot.payableAmountCents)}
+            商品小计 {money(snapshot.subtotalCents)} · 应付金额 {money(snapshot.payableAmountCents)}
           </dd>
         </div>
         {pending.payload.buyerRemark && (
@@ -482,7 +494,7 @@ function CheckoutContents({
     checkedResumeAddress.current = true;
     if (!addressList.some((address) => address.id === resumePayload.addressId)) {
       setAddressChoice(null);
-      setRecoveryNote("原收货地址已不可用，请重新选择收货地址后再试算。");
+      setRecoveryNote("原收货地址已不可用，请重新选择收货地址后再核对金额。");
     }
   }, [addressList, addresses.error, addresses.loading, addresses.refreshing, resumePayload]);
 
@@ -601,7 +613,14 @@ function CheckoutContents({
         }
         setQuote((previous) => ({
           request,
-          result: { error: timedOut ? new Error("试算请求超时，请重新试算。") : error },
+          // 浏览器网络层的英文报错（如 Failed to fetch）不能直接给顾客看。
+          result: {
+            error: timedOut
+              ? new Error("金额核算超时，请重新核算。")
+              : error instanceof ApiError
+                ? error
+                : new Error("暂时无法获取订单金额，请检查网络后重新核算。"),
+          },
           lastSubtotal: previous?.lastSubtotal,
         }));
         // 试算失败后原报价已经作废，下一次成功的试算要重新核对金额。
@@ -643,13 +662,27 @@ function CheckoutContents({
   const addressUnconfirmed = Boolean(
     addressDriftKey && addressAcknowledged !== addressDriftKey,
   );
+  // 地址正文变了就指名道姓说是哪几项，顾客不用逐字比对两段地址。
+  const addressDriftFields =
+    addressDrift && displayQuote && selectedAddress
+      ? ADDRESS_FIELDS.filter(
+          ({ key }) =>
+            (displayQuote.address[key] ?? "").trim() !== (selectedAddress[key] ?? "").trim(),
+        ).map(({ label }) => label)
+      : [];
   const quoteBlockReason = quoteExpired
-    ? "本次报价已过期，请重新试算并确认最新金额后再提交。"
+    ? "这次核算已超时，请重新核算并确认最新金额后再提交。"
     : quoteCredentialMissing
-      ? "本次试算没有返回报价凭据，不能提交。请重新试算后再确认。"
+      ? "这次没有取到可提交的金额，请重新核算后再确认。"
       : "";
   // 报价变化必须由顾客显式核对，未核对前不开放提交。
   const amountUnconfirmed = Boolean(amountReview && !amountReviewed);
+  const subtotalChanged = Boolean(
+    amountReview && amountReview.from.subtotalCents !== amountReview.to.subtotalCents,
+  );
+  const payableChanged = Boolean(
+    amountReview && amountReview.from.payableAmountCents !== amountReview.to.payableAmountCents,
+  );
 
   // 报价过期后立即关闭提交，并每秒刷新一次剩余判断，不依赖用户再次操作。
   useEffect(() => {
@@ -670,6 +703,10 @@ function CheckoutContents({
     (coupon) => coupon.code.toLowerCase() === code.toLowerCase(),
   );
   const quoteBusy = Boolean((request && waiting) || addressPending || quoteRecovery);
+  // 结算前所有减免都已计入金额，统一叫「已抵扣优惠」；付款后的金额才叫「实付」。
+  const discountTotal = displayQuote
+    ? displayQuote.couponDiscountCents + displayQuote.memberDiscountCents
+    : 0;
   const locked = placing || quoteRecovery;
   const ready = Boolean(
     displayQuote &&
@@ -684,20 +721,36 @@ function CheckoutContents({
       !addressError,
   );
 
+  // 服务端 409 的原文里有「试算」这类内部说法；面向顾客换成同一件事的日常表达，
+  // 并在门槛不足时补上真实的还差金额（服务端不返回差额，前端用券门槛与小计算）。
+  const describeOrderError = (error: { message: string; code?: string }) => {
+    if (error.code === "QUOTE_CHANGED") {
+      return "商品、地址或优惠有变化，我们会显示最新金额，请核对后再提交。";
+    }
+    if (error.code === "COUPON_MIN_ORDER" && selectedCoupon) {
+      const gap =
+        subtotal === undefined ? undefined : selectedCoupon.minOrderCents - subtotal;
+      return gap !== undefined && gap > 0
+        ? `优惠券「${selectedCoupon.title}」满 ${money(selectedCoupon.minOrderCents)} 可用，还差 ${money(gap)}。`
+        : `优惠券「${selectedCoupon.title}」满 ${money(selectedCoupon.minOrderCents)} 可用。`;
+    }
+    return error.message;
+  };
+
   const errorText = addressError
     ? `收货地址刷新失败：${addressError}`
     : quoteRecoveryError ||
       quoteBlockReason ||
-      (issue ? message(issue) : orderError?.message ?? "");
+      (issue ? message(issue) : orderError ? describeOrderError(orderError) : "");
 
   const statusReason = quoteRecovery
-    ? "正在重新核对地址、购物袋并试算…"
+    ? "正在重新核对地址与商品并核算金额…"
     : addressPending && waiting
-      ? "正在同步收货地址并试算…"
+      ? "正在更新收货地址并核算金额…"
       : addressPending
-        ? "正在同步收货地址…"
+        ? "正在更新收货地址…"
         : waiting
-          ? "正在重新试算订单金额…"
+          ? "正在核算订单金额…"
           : !addressId
             ? recoveryNote || "请先选择或新增收货地址。"
             : unapplied
@@ -768,7 +821,7 @@ function CheckoutContents({
         if (!next) throw new Error("收货地址刷新失败，请重试。");
         if (quotedAddressId !== undefined && !next.some((item) => item.id === quotedAddressId)) {
           setAddressChoice(null);
-          setRecoveryNote("原收货地址已不可用，请重新选择收货地址后再试算。");
+          setRecoveryNote("原收货地址已不可用，请重新选择收货地址后再核对金额。");
           return;
         }
       } else if (plan === "cart") {
@@ -898,13 +951,13 @@ function CheckoutContents({
   const primaryLabel = placing
     ? "正在提交…"
     : quoteBlockReason
-      ? "请重新试算"
+      ? "请重新核算金额"
       : addressUnconfirmed
         ? "请先确认收货信息"
         : amountUnconfirmed
           ? "请先核对最新金额"
           : quoteRecovery || waiting || addressPending
-            ? "正在试算…"
+            ? "正在核算金额…"
             : "提交订单";
   const primaryDisabled = !ready;
 
@@ -923,7 +976,7 @@ function CheckoutContents({
           <section className="chk-state" aria-labelledby="chk-cart-failed-title">
             <h2 id="chk-cart-failed-title">购物袋暂时无法读取</h2>
             <p>
-              结算范围来自购物袋中已勾选的商品，读到商品后才能试算金额。购物袋里的内容仍保存在账户中，重新读取即可继续。
+              结算范围来自购物袋中已勾选的商品，读到商品后才能核算金额。购物袋里的内容仍保存在账户中，重新读取即可继续。
             </p>
             <Feedback error={cart.error} />
             <div className="lm-actions">
@@ -950,7 +1003,7 @@ function CheckoutContents({
     if (resume) {
       title = "原购物袋商品已变化";
       hint =
-        "原提交中的购物袋条目已移除、取消勾选或库存不足，无法自动按原范围恢复。请返回购物袋重新确认；原提交仍可通过订单恢复查询。";
+        "原提交中的购物袋商品已移除、取消勾选或库存不足，无法按原范围自动恢复。请返回购物袋重新确认；原提交仍可通过订单恢复查询。";
     } else if (cartItemIds === null) {
       title = "指定商品无法全部结算";
       hint = "结算链接中的商品可能已移除、取消勾选或库存不足，请回购物袋重新确认后再结算。";
@@ -996,7 +1049,7 @@ function CheckoutContents({
             disabled={quoteRecovery || placing}
             onClick={() => void retryQuote()}
           >
-            {addressError ? "重新获取地址并试算" : "重新试算"}
+            {addressError ? "重新获取地址并核对" : "重新核算金额"}
           </button>
         )}
         {code && (
@@ -1017,8 +1070,9 @@ function CheckoutContents({
     <div className="chk-drift lm-addr-drift" role="alert">
       <strong>收货地址已更新，请重新确认</strong>
       <p>
-        地址列表中的正文与本次报价不一致。请核对上方实际收货人、电话和完整地址后，
-        再确认提交；提交时会以本次报价中的地址作为订单快照。
+        地址列表里的内容与刚才核对的不一致
+        {addressDriftFields.length ? `，变化的是：${addressDriftFields.join("、")}` : ""}。
+        请核对上面的收货人、电话和完整地址后再确认提交，提交时会以这里显示的地址为准。
       </p>
       <button
         className="lm-btn compact"
@@ -1035,31 +1089,35 @@ function CheckoutContents({
     </div>
   ) : null;
 
-  // 报价变化是独立于地址变化的核对：金额变了就要先说清楚从哪里变到哪里。
+  // 报价变化是独立于地址变化的核对：金额变了就要先说清楚是哪一项、从多少变到多少。
   const amountReviewNotice = amountUnconfirmed && amountReview ? (
     <div className="chk-review" role="alert">
-      <strong>报价已更新，请核对新金额</strong>
+      <strong>金额已更新，请核对新金额</strong>
       <dl className="chk-review-list">
-        <div>
-          <dt>商品小计</dt>
-          <dd>
-            <span className="chk-review-old">{money(amountReview.from.subtotalCents)}</span>
-            <span aria-hidden="true"> → </span>
-            <strong>{money(amountReview.to.subtotalCents)}</strong>
-          </dd>
-        </div>
-        <div>
-          <dt>实付金额</dt>
-          <dd>
-            <span className="chk-review-old">{money(amountReview.from.payableAmountCents)}</span>
-            <span aria-hidden="true"> → </span>
-            <strong>{money(amountReview.to.payableAmountCents)}</strong>
-          </dd>
-        </div>
+        {subtotalChanged && (
+          <div>
+            <dt>商品小计</dt>
+            <dd>
+              <span className="chk-review-old">{money(amountReview.from.subtotalCents)}</span>
+              <span aria-hidden="true"> → </span>
+              <strong>{money(amountReview.to.subtotalCents)}</strong>
+            </dd>
+          </div>
+        )}
+        {payableChanged && (
+          <div>
+            <dt>应付金额</dt>
+            <dd>
+              <span className="chk-review-old">{money(amountReview.from.payableAmountCents)}</span>
+              <span aria-hidden="true"> → </span>
+              <strong>{money(amountReview.to.payableAmountCents)}</strong>
+            </dd>
+          </div>
+        )}
       </dl>
       <p>
-        购物袋、库存或优惠在提交前发生了变化，服务端已按最新条件重新报价。核对后才会提交，
-        提交时仍会再校验一次。
+        这次金额和上次不同，可能来自商品、库存、地址或优惠的调整（旧金额已划掉）。
+        核对后才能继续提交。
       </p>
       <button
         className="lm-btn compact"
@@ -1091,8 +1149,8 @@ function CheckoutContents({
           <section className="lm-resume-context chk-resume" aria-labelledby="checkout-resume-heading">
             <strong id="checkout-resume-heading">正在继续一次未确认的提交</strong>
             <p>
-              提交标识保持不变。下面展示的商品、地址与金额来自刚刚刷新后的最新试算；
-              原提交信息只作只读对照，不会自动替代当前内容。
+              本次提交编号保持不变。下面显示的商品、地址与金额是刚刚重新核算的结果；
+              原提交内容只作只读对照，不会自动替代当前内容。
             </p>
             <details>
               <summary>查看原提交记录（只读）</summary>
@@ -1157,7 +1215,7 @@ function CheckoutContents({
             </fieldset>
           ) : (
             addressList && (
-              <p className="chk-note-box">还没有收货地址，请先新增地址以完成费用试算。</p>
+              <p className="chk-note-box">还没有收货地址，请先新增地址，才能核算费用。</p>
             )
           )}
 
@@ -1226,7 +1284,7 @@ function CheckoutContents({
             <ResourceState loading />
           ) : (
             <p className="chk-note-box">
-              {issue ? "试算成功后将显示最新的商品明细。" : "选择收货地址后显示待购商品明细。"}
+              {issue ? "核算完成后显示最新的商品明细。" : "选择收货地址后显示待购商品明细。"}
             </p>
           )}
         </section>
@@ -1237,7 +1295,7 @@ function CheckoutContents({
               <span className="chk-step" aria-hidden="true">03</span>
               优惠券与备注
             </h2>
-            <p className="chk-sec-meta">券是否抵扣以费用明细中的实减为准</p>
+            <p className="chk-sec-meta">券是否抵扣，以费用明细为准</p>
           </header>
 
           {coupons.length > 0 && (
@@ -1255,22 +1313,24 @@ function CheckoutContents({
                 const unavailable = unavailableCoupons.has(coupon.code.toUpperCase());
                 const stateText = applying
                   ? quoteBusy
-                    ? "正在核算本单减免…"
+                    ? "正在核算本单优惠…"
                     : applied && displayQuote
-                      ? `已使用 · 本单实减 ${money(displayQuote.couponDiscountCents)}`
+                      ? `已使用 · 已抵扣 ${money(displayQuote.couponDiscountCents)}`
                       : issueCode === "COUPON_MIN_ORDER"
-                        ? "未抵扣 · 还未达到使用门槛"
+                        ? subtotal !== undefined
+                          ? `未抵扣 · 还差 ${money(coupon.minOrderCents - subtotal)}`
+                          : `未抵扣 · 满 ${money(coupon.minOrderCents)} 可用`
                         : errorText
-                          ? "未抵扣 · 本单试算未完成"
+                          ? "未抵扣 · 本单金额尚未核算"
                           : displayQuote
                             ? "未抵扣 · 本单未使用该券"
                             : "未抵扣 · 请先补全收货地址"
                   : unavailable
-                    ? "当前不可用 · 额度或有效期已变化"
+                    ? "当前不可用 · 可能已过期或用完"
                     : eligible && subtotal !== undefined
-                      ? `可用 · 预计减 ${money(saving)}`
+                      ? `可用 · 预计优惠 ${money(saving)}`
                       : subtotal === undefined
-                        ? "试算后核对门槛"
+                        ? "核算后核对门槛"
                         : `还差 ${money(coupon.minOrderCents - subtotal)}`;
                 return (
                   <li key={coupon.code}>
@@ -1381,7 +1441,7 @@ function CheckoutContents({
               <dd>{displayQuote ? money(displayQuote.subtotalCents) : "—"}</dd>
             </div>
             <div>
-              <dt>优惠券减免</dt>
+              <dt>优惠券抵扣</dt>
               <dd>
                 {displayQuote
                   ? money(-displayQuote.couponDiscountCents || 0)
@@ -1410,22 +1470,28 @@ function CheckoutContents({
               <dd>{displayQuote ? money(displayQuote.shippingFeeCents) : "—"}</dd>
             </div>
             <div className="chk-cost-total">
-              <dt>实付金额</dt>
+              <dt>应付金额</dt>
               <dd className="lm-price" aria-live="polite" aria-atomic="true">
                 {displayQuote ? (
                   <>
-                    <span className="lm-sr-only">实付金额 </span>
+                    <span className="lm-sr-only">应付金额 </span>
                     {money(displayQuote.payableAmountCents)}
                   </>
                 ) : waiting || addressPending || quoteRecovery ? (
-                  "试算中…"
+                  "核算中…"
                 ) : (
                   "—"
                 )}
               </dd>
             </div>
           </dl>
-          <p className="chk-note">金额由服务端按分计算，以本次报价为准。</p>
+          <p className="chk-note">
+            {displayQuote
+              ? discountTotal > 0
+                ? `已抵扣优惠合计 ${money(discountTotal)}，已计入应付金额。`
+                : "暂无已抵扣优惠，请核对订单金额。"
+              : "请核对订单金额。"}
+          </p>
         </section>
 
         <section className="chk-sec chk-sec-confirm" aria-labelledby="checkout-confirm-heading">
@@ -1437,12 +1503,12 @@ function CheckoutContents({
           </header>
 
           <div className="chk-confirm">
-            <p className="chk-confirm-label">本次报价使用的收货地址</p>
+            <p className="chk-confirm-label">送至</p>
             <AddressConfirmation address={displayQuote?.address} />
           </div>
 
           <p className="chk-note">
-            提交时服务端会再次校验地址正文、商品规格与金额；发生任何变化都会拒绝旧报价并要求重新确认。
+            请核对订单金额。如地址、商品或金额有变化，我们会请你重新确认。
           </p>
           {addressDriftNotice}
           {amountReviewNotice}
@@ -1477,30 +1543,30 @@ function CheckoutContents({
           >
             <span>
               {errorText
-                ? "试算未完成"
+                ? "金额待核对"
                 : quoteRecovery || addressPending || waiting
-                  ? "试算中"
+                  ? "核算中"
                   : !addressId
                     ? "缺收货地址"
                     : unapplied
                       ? "待确认优惠码"
-                      : "实付金额"}
+                      : "应付金额"}
             </span>
             <strong className="lm-price" aria-live="polite" aria-atomic="true">
               {displayQuote ? (
                 <>
-                  <span className="lm-sr-only">实付金额 </span>
+                  <span className="lm-sr-only">应付金额 </span>
                   {money(displayQuote.payableAmountCents)}
                 </>
               ) : quoteRecovery || addressPending || waiting ? (
-                "重新试算中…"
+                "正在重新核算…"
               ) : (
                 "—"
               )}
             </strong>
             <small>
               {displayQuote && displayQuote.couponDiscountCents > 0
-                ? `已减 ${money(displayQuote.couponDiscountCents)} · ${showBreakdown ? "收起明细" : "费用明细"}`
+                ? `已抵扣 ${money(displayQuote.couponDiscountCents)} · ${showBreakdown ? "收起明细" : "费用明细"}`
                 : showBreakdown
                   ? "收起明细"
                   : "费用明细"}
@@ -1523,7 +1589,7 @@ function CheckoutContents({
 
         {displayQuote && (
           <p className="lm-sticky-address">
-            <span>收货</span> {displayQuote.address.recipientName} · {displayQuote.address.phone} ·{" "}
+            <span>送至</span> {displayQuote.address.recipientName} · {displayQuote.address.phone} ·{" "}
             {displayQuote.address.province} {displayQuote.address.city} {displayQuote.address.district}{" "}
             {displayQuote.address.detail}
           </p>
@@ -1553,7 +1619,7 @@ function CheckoutContents({
                 <dd>{displayQuote ? money(displayQuote.subtotalCents) : "—"}</dd>
               </div>
               <div>
-                <dt>优惠券减免</dt>
+                <dt>优惠券抵扣</dt>
                 <dd>
                   {displayQuote
                     ? money(-displayQuote.couponDiscountCents || 0)
@@ -1580,7 +1646,7 @@ function CheckoutContents({
                 <dd>{displayQuote ? money(displayQuote.shippingFeeCents) : "—"}</dd>
               </div>
             </dl>
-            <p className="chk-confirm-label">本次报价使用的收货地址</p>
+            <p className="chk-confirm-label">送至</p>
             <AddressConfirmation address={displayQuote?.address} />
             {addressDriftNotice}
             {amountReviewNotice}
@@ -1686,7 +1752,7 @@ function CheckoutSession({
       if (unauthorized) {
         setLookup({
           status: "error",
-          text: "登录状态已失效，订单提交结果尚未确认。请重新登录后继续查询。",
+          text: `登录状态已失效，${UNCONFIRMED_ORDER_AUTH}`,
           auth: true,
         });
       } else {
@@ -1694,7 +1760,9 @@ function CheckoutSession({
           status: "error",
           text: controller.signal.aborted
             ? "查询订单提交结果超时，请检查网络后重试。"
-            : `查询订单提交结果失败：${message(error)}`,
+            : error instanceof ApiError
+              ? `查询订单提交结果失败：${message(error)}`
+              : "查询订单提交结果失败，请检查网络后重试。",
           auth: false,
         });
       }
@@ -1744,7 +1812,7 @@ function CheckoutSession({
       reason === "auth"
         ? {
             status: "error",
-            text: "登录状态已失效，订单提交结果尚未确认。请重新登录后继续查询。",
+            text: `登录状态已失效，${UNCONFIRMED_ORDER_AUTH}`,
             auth: true,
           }
         : { status: "idle" },
@@ -1791,25 +1859,25 @@ function CheckoutSession({
           <p className="chk-eyebrow">订单恢复 · 只读查询</p>
           <h2 id="checkout-recovery-heading">{title}</h2>
           <p className="chk-recovery-meta">
-            提交标识 <code>{submissionKey}</code>
+            本次提交编号 <code>{submissionKey}</code>
           </p>
         </header>
 
         <p className="chk-recovery-lead">
-          查询只读取已创建的订单，<strong>不会重复下单</strong>，也不会补交原请求或改动购物袋、库存与优惠券。
+          查询只读取已经生成的订单，<strong>不会重复下单</strong>，也不会改动购物袋、库存或优惠券。
         </p>
 
         {lookup.status === "checking" && (
           <p className="chk-recovery-status" role="status" aria-live="polite">
-            正在向服务端只读查询这次提交是否已生成订单，查到就自动打开原订单…
+            正在查询这次提交是否已生成订单，查到就自动打开原订单…
           </p>
         )}
         {lookup.status === "idle" && (
           <div className="chk-pending" role="group" aria-label="订单提交结果待确认">
-            <strong>{pending?.lastError || "上次提交没有收到可确认的响应。"}</strong>
+            <strong>{pending?.lastError || UNCONFIRMED_ORDER}</strong>
             <p>
-              点击确认只会查询同一提交标识是否已生成订单。找到就打开原订单；查不到时可以保留标识再次查询，
-              或明确选择继续购买并从最新购物袋、地址和优惠重新试算。
+              点击查询只会确认同一提交编号是否已生成订单。找到就打开原订单；查不到时可以再次查询，
+              也可以选择继续购买，从最新的购物袋、地址和优惠重新核算金额。
             </p>
           </div>
         )}
@@ -1817,7 +1885,7 @@ function CheckoutSession({
           <Feedback
             error={
               lookup.text ||
-              "查询订单提交结果失败，请检查网络后重试。原提交标识与恢复信息已保留。"
+              "查询订单提交结果失败，请检查网络后重试。原提交编号与记录已保留。"
             }
           />
         )}
@@ -1825,8 +1893,8 @@ function CheckoutSession({
           <div className="chk-missing" role="status" aria-live="polite">
             <strong>暂未查到订单</strong>
             <p>
-              服务端暂时没有记录这次提交。若原请求仍在途中，可以稍后再次查询；订单一旦创建，
-              查询会打开它。继续购买不会重复提交原请求，但会先刷新商品、地址与优惠并生成新的试算结果。
+              暂时没有查到这次提交的订单。如果原提交仍在处理中，可以稍后再查；订单一经生成，
+              查询会直接打开它。继续购买不会重复提交原订单，但会先刷新商品、地址与优惠，重新核算金额。
             </p>
           </div>
         )}
@@ -1838,10 +1906,10 @@ function CheckoutSession({
           </details>
         ) : (
           <p className="chk-note-box">
-            本账户没有保存这次提交的原商品、地址或优惠参数。
+            本账户没有保存这次提交的原商品、地址或优惠信息。
             {initial.owners.some((owner) => owner !== userId)
-              ? " 这次提交标识的恢复信息属于另一个账户，本页面不会读取或清除它。"
-              : " 为避免把当前购物袋或默认地址误当成原购买内容，这里不会自动载入新报价。"}
+              ? " 这次提交编号的记录属于另一个账户，本页面不会读取或清除它。"
+              : " 为避免把现在的购物袋或默认地址当成原购买内容，这里不会自动载入新的金额。"}
           </p>
         )}
 
@@ -1862,7 +1930,7 @@ function CheckoutSession({
           )}
           {canContinue && (
             <button className="lm-btn" type="button" onClick={handleContinue}>
-              继续购买并重新核价
+              继续购买并重新核算
             </button>
           )}
           {!pending && (
@@ -1881,8 +1949,8 @@ function CheckoutSession({
         </div>
 
         <p className="chk-note">
-          查询只读取已创建订单，不会补交原 POST。补交前后若发现同一标识已有订单，会通过查询打开它，
-          不会自动更换标识重复下单。
+          查询只读取已经生成的订单，不会重新提交原订单。如发现同一提交编号已有订单，会直接打开它，
+          不会更换编号重复下单。
         </p>
       </section>
     );
@@ -1892,7 +1960,7 @@ function CheckoutSession({
     return (
       <Empty title="无法识别原购买范围">
         <p>
-          这次提交没有可用的商品参数，查询仍可通过原结算链接进行；如需继续购物，请返回购物袋重新选择商品。
+          这次提交没有可用的商品信息，查询仍可通过原结算链接进行；如需继续购物，请返回购物袋重新选择商品。
         </p>
         <div className="lm-actions">
           <Link className="lm-btn primary" to="/cart">

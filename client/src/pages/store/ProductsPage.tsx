@@ -6,7 +6,7 @@ import { query, useResource } from "../../lib/api";
 import { number } from "../../lib/format";
 import { ProductCard } from "./ProductCard";
 import { QuickShop } from "./HomeQuickShop";
-import type { Pick } from "./HomeQuickShop";
+import { useQuickPick } from "./useQuickPick";
 import { useStore } from "./StoreContext";
 import { Empty, Feedback, Pagination, ResourceState } from "./StoreUI";
 import type { Category, Page, ProductSummary } from "./types";
@@ -316,7 +316,6 @@ function CatalogError({ error, retry }: { error: string; retry: () => void }) {
 export function ProductsPage() {
   const [params, setParams] = useSearchParams();
   const { categories, categoryResource } = useStore();
-  const [quick, setQuick] = useState<Pick | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const keyword = params.get("keyword")?.trim().slice(0, 160) || "";
   const topic = params.get("topic") === "desk" ? "desk" : undefined;
@@ -351,6 +350,10 @@ export function ProductsPage() {
             pageSize: 12,
           }),
     { keepPreviousData: true },
+  );
+  // 登录回跳、刷新与前进后退都从地址恢复同一件商品的选购弹窗。
+  const { pick, open: openQuickShop, close: closeQuickShop, clearParams } = useQuickPick(
+    Boolean(products.data),
   );
 
   function update(values: Record<string, string | undefined>) {
@@ -389,33 +392,25 @@ export function ProductsPage() {
         : keyword
           ? `搜索「${keyword}」`
           : "全部商品");
-  const kicker = keyword ? "落木 · 搜索" : categoryId !== undefined ? "落木 · 分类" : "落木 · 目录";
-  const lead =
-    keyword
-      ? "在全部商品中按关键词检索的结果。"
-      : categoryId !== undefined
-        ? activeCategory
-          ? "该分类下的全部在售商品。"
-          : categoryResource.loading
-            ? "正在读取所选分类。"
-            : "所选分类暂不可用，可清除分类后继续浏览。"
-        : "按分类、价格与排序浏览全部在售商品。";
+  // 只在真正表达层级时保留面包屑：子分类与分类读取失败各有一条有效路径。
+  // 「首页 › 全部商品」对默认目录没有信息量，搜索词与当前类目已由标题表达。
   const crumbs: { label: string; to?: string }[] = [{ label: "首页", to: "/" }];
-  if (topic) {
-    crumbs.push({ label: "全部商品", to: "/products" }, { label: "书桌好物" });
-  } else if (activeCategory) {
-    crumbs.push({ label: "全部商品", to: "/products" });
-    if (parentCategory) {
-      crumbs.push({ label: parentCategory.name, to: `/products?categoryId=${parentCategory.id}` });
-    }
-    crumbs.push({ label: activeCategory.name });
-  } else if (categoryId !== undefined) {
-    crumbs.push({ label: "全部商品", to: "/products" }, { label: "分类" });
-  } else if (keyword) {
-    crumbs.push({ label: "全部商品", to: "/products" }, { label: "搜索" });
-  } else {
-    crumbs.push({ label: "全部商品" });
+  const showBreadcrumb = Boolean(parentCategory) || categoryUnknown;
+  if (parentCategory && activeCategory) {
+    crumbs.push(
+      { label: "全部商品", to: "/products" },
+      { label: parentCategory.name, to: `/products?categoryId=${parentCategory.id}` },
+      { label: activeCategory.name },
+    );
+  } else if (categoryUnknown) {
+    crumbs.push({ label: "全部商品", to: "/products" }, { label: "分类暂不可用" });
   }
+  // 低信息量的说明文字不再占位；只有分类读不到这种需要解释的状态才留一行。
+  const lead = categoryUnknown
+    ? categoryResource.loading
+      ? "正在读取所选分类。"
+      : "所选分类暂不可用，可清除分类后继续浏览。"
+    : "";
 
   function clearAll() {
     update({
@@ -446,18 +441,20 @@ export function ProductsPage() {
 
   return (
     <div className="lm-container lm-page lm-catalog">
-      <nav className="lm-breadcrumb cat-breadcrumb" aria-label="面包屑导航">
-        {crumbs.map((crumb, index) => (
-          <Fragment key={`${crumb.label}-${index}`}>
-            {index > 0 && <ChevronRight size={13} aria-hidden="true" />}
-            {crumb.to ? (
-              <Link to={crumb.to}>{crumb.label}</Link>
-            ) : (
-              <span aria-current={index === crumbs.length - 1 ? "page" : undefined}>{crumb.label}</span>
-            )}
-          </Fragment>
-        ))}
-      </nav>
+      {showBreadcrumb && (
+        <nav className="lm-breadcrumb cat-breadcrumb" aria-label="面包屑导航">
+          {crumbs.map((crumb, index) => (
+            <Fragment key={`${crumb.label}-${index}`}>
+              {index > 0 && <ChevronRight size={13} aria-hidden="true" />}
+              {crumb.to ? (
+                <Link to={crumb.to}>{crumb.label}</Link>
+              ) : (
+                <span aria-current={index === crumbs.length - 1 ? "page" : undefined}>{crumb.label}</span>
+              )}
+            </Fragment>
+          ))}
+        </nav>
+      )}
 
       {topic ? (
         <section className="cat-topic" aria-labelledby="cat-topic-title">
@@ -480,12 +477,11 @@ export function ProductsPage() {
         </section>
       ) : (
         <header className="cat-head">
-          <div className="cat-head-main">
-            <p className="cat-kicker">{kicker}</p>
+          <div className="cat-head-line">
             <h1>{headingTitle}</h1>
-            <p className="cat-lead">{lead}</p>
+            <ResultCount products={products} priceError={priceError} page={page} />
           </div>
-          <ResultCount products={products} priceError={priceError} page={page} />
+          {lead && <p className="cat-lead">{lead}</p>}
         </header>
       )}
 
@@ -608,7 +604,7 @@ export function ProductsPage() {
                   key={product.id}
                   product={product}
                   eager={index < 4}
-                  onQuickShop={(id) => setQuick({ id })}
+                  onQuickShop={openQuickShop}
                 />
               ))}
             </div>
@@ -678,7 +674,7 @@ export function ProductsPage() {
         )}
       </FilterDrawer>
 
-      {quick && <QuickShop key={quick.id} pick={quick} onClose={() => setQuick(null)} />}
+      {pick && <QuickShop key={pick.id} pick={pick} onClose={closeQuickShop} onCommitted={clearParams} />}
     </div>
   );
 }

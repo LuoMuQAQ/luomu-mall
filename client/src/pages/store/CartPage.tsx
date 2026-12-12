@@ -118,7 +118,7 @@ function CartContents() {
     return (
       <section className="bag-state" aria-labelledby="bag-failed-title">
         <h2 id="bag-failed-title">购物袋暂时无法读取</h2>
-        <p>这次请求没有拿到商品数据。购物袋里的内容仍保存在账户中，重新读取即可继续。</p>
+        <p>这次没有拿到商品数据。购物袋里的内容仍保存在账户中，重新读取即可继续。</p>
         <Feedback error={cart.error} />
         <div className="bag-state-actions">
           <button className="lm-btn primary" type="button" disabled={pending} onClick={retry}>
@@ -140,7 +140,16 @@ function CartContents() {
   const subtotal = selected.reduce((sum, item) => sum + item.priceCents * item.quantity, 0);
   const disabled = pending || Boolean(cart.error);
   const overLimit = selected.length > 100;
-  const coupon = coupons.find((entry) => entry.minOrderCents <= subtotal) ?? coupons[0];
+  // 购物袋只提示当前阶段适用的优惠：优先选已达门槛的券；没有就用门槛最接近的一张，
+  // 用来算出「还差多少」。未达门槛的券不展示抵扣金额，避免被当成已抵扣。
+  const usableCoupon = coupons.find((entry) => entry.minOrderCents <= subtotal);
+  const nearestCoupon = usableCoupon
+    ? undefined
+    : [...coupons]
+        .filter((entry) => entry.minOrderCents > subtotal)
+        .sort((left, right) => left.minOrderCents - right.minOrderCents)[0];
+  const promo = usableCoupon ?? nearestCoupon;
+  const promoUsable = Boolean(promo && subtotal >= promo.minOrderCents);
   const topError =
     problem && !items.some((item) => item.id === problem.itemId) ? problem.text : undefined;
 
@@ -383,28 +392,30 @@ function CartContents() {
               </dd>
             </div>
             <div className="bag-cost-total">
-              <dt>合计</dt>
+              <dt>商品合计</dt>
               <dd className="lm-price">
-                <span className="lm-sr-only">合计 </span>
+                <span className="lm-sr-only">商品合计 </span>
                 {money(subtotal)}
+                <small>未含优惠</small>
               </dd>
             </div>
           </dl>
 
-          {coupon && (
+          {promo && (
             <div className="bag-promo">
               <p className="bag-promo-head">
-                <span className="bag-promo-tag">结算可用</span>
-                <strong>{couponValue(coupon)}</strong>
+                <span className="bag-promo-tag">{promoUsable ? "结算可用" : "未达门槛"}</span>
+                <strong>
+                  {promoUsable ? couponValue(promo) : `满 ${money(promo.minOrderCents)} 可用`}
+                </strong>
               </p>
               <p className="bag-promo-note">
-                {itemCount > 0 && subtotal >= coupon.minOrderCents
-                  ? "已达使用门槛，可在结算时选用。"
-                  : coupon.minOrderCents
-                    ? `满 ${money(coupon.minOrderCents)} 可用，还差 ${money(coupon.minOrderCents - subtotal)}。`
-                    : "无金额门槛，可在结算时选用。"}
-                <br />
-                优惠在结算页核算，未计入上方合计。
+                {!promoUsable && (
+                  <strong className="bag-promo-gap">
+                    还差 {money(promo.minOrderCents - subtotal)}
+                  </strong>
+                )}
+                结算时可选，未计入当前金额。
               </p>
             </div>
           )}
@@ -424,7 +435,7 @@ function CartContents() {
           {!selected.length ? (
             <p className="bag-summary-note">请勾选要结算的商品。</p>
           ) : (
-            <p className="bag-summary-note">结算时会再核对库存与金额。</p>
+            <p className="bag-summary-note">下一步填写收货地址，并核对最终金额。</p>
           )}
         </aside>
       </div>
@@ -436,7 +447,7 @@ function CartContents() {
               已选 <strong>{number(itemCount)}</strong> 件
             </span>
             <strong className="lm-price" aria-live="polite" aria-atomic="true">
-              <span className="lm-sr-only">合计 </span>
+              <span className="lm-sr-only">商品合计 </span>
               {money(subtotal)}
             </strong>
           </div>

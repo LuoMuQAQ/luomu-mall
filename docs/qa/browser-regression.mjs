@@ -2117,13 +2117,17 @@ async function main() {
     await summary.waitFor({ state: "visible", timeout: 15_000 });
     await summary.locator("summary").click();
     const summaryText = await summary.innerText();
-    assert(summaryText.includes(`SKU ${sku.id}`), "旧记录应显示原提交的 SKU 与件数");
+    // 第二轮把面向顾客的「SKU」改成「商品编号」，旧记录仍要显示原提交的规格编号与件数。
+    const showsSku =
+      summaryText.includes(`商品编号 ${sku.id}`) || summaryText.includes(`SKU ${sku.id}`);
+    assert(showsSku, "旧记录应显示原提交的规格编号与件数");
+    assert(/1 件/.test(summaryText), "旧记录应显示原提交的件数");
     assert(summaryText.includes(String(userA.address.id)), "旧记录应显示原收货地址编号");
     check(scenario, "legacyRecord", {
       key,
       name: legacyName,
       hasAttemptId: false,
-      summaryIncludesSku: summaryText.includes(`SKU ${sku.id}`),
+      summaryIncludesSku: showsSku,
       summaryIncludesAddressId: summaryText.includes(String(userA.address.id)),
       url: page.url(),
     });
@@ -2146,11 +2150,13 @@ async function main() {
     await summaryAfterReload.waitFor({ state: "visible", timeout: 15_000 });
     await summaryAfterReload.locator("summary").click();
     const reloadText = await summaryAfterReload.innerText();
-    assert(reloadText.includes(`SKU ${sku.id}`), "刷新后旧记录仍应可读取");
+    const reloadShowsSku =
+      reloadText.includes(`商品编号 ${sku.id}`) || reloadText.includes(`SKU ${sku.id}`);
+    assert(reloadShowsSku, "刷新后旧记录仍应可读取");
     check(scenario, "afterReload", {
       recordStillThere: true,
       url: page.url(),
-      summaryIncludesSku: reloadText.includes(`SKU ${sku.id}`),
+      summaryIncludesSku: reloadShowsSku,
       orderPostsDuringQuery: orderPostCount() - postsBeforeQuery,
     });
     await page.screenshot({ path: join(outDir, "p1-legacy-record.png"), fullPage: true });

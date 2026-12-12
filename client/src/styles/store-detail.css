@@ -1,0 +1,210 @@
+/* 落木 · LUOMU 商品详情 · 第二轮精修
+ *
+ * 只处理四件事：首屏服务信息收拢成一处、下半页的使用场景、规格信息与同类在售、
+ * 以及「规格未确认时先引导确认」的提示。颜色、字号、间距、圆角全部取自 tokens.css，
+ * 圆角不超过 8px，不加投影（唯一浮动的底部购买栏沿用 store-catalog.css 的既有规则）。
+ */
+
+/* ------------------------------------------------------------------ */
+/* 首屏：配送、库存保留、会员折扣与评价规则合并成一处                  */
+/* ------------------------------------------------------------------ */
+
+.dtl-service {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lm-space-1) var(--lm-space-5);
+  margin: var(--lm-space-5) 0 0;
+  padding: var(--lm-space-3) 0 0;
+  border-top: 1px solid var(--lm-line);
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  line-height: var(--lm-leading-body);
+  list-style: none;
+}
+
+.dtl-service li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lm-space-1);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.dtl-service li span {
+  overflow-wrap: anywhere;
+}
+
+.dtl-service svg {
+  flex: none;
+  color: var(--lm-muted);
+}
+
+/* 规格未确认时的引导提示：一条左侧细线，不做卡片 */
+.dtl-guide {
+  margin: var(--lm-space-4) 0 0;
+  padding-left: var(--lm-space-3);
+  border-left: 2px solid var(--lm-warning);
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+  line-height: var(--lm-leading-body);
+}
+
+/* 程序把焦点送回规格区时，让焦点位置可见，而不是只靠文字提示 */
+.dtl-specs:focus {
+  outline: 2px solid var(--lm-ink);
+  outline-offset: 4px;
+}
+
+/* ------------------------------------------------------------------ */
+/* 使用场景：一张生活场景图 + 一句商品资料里的短说明 + 样图来源         */
+/* ------------------------------------------------------------------ */
+
+.dtl-scene-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  align-items: stretch;
+  gap: clamp(var(--lm-space-4), 3vw, 44px);
+}
+
+.dtl-scene-media {
+  position: relative;
+  overflow: hidden;
+  margin: 0;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--lm-radius-xs);
+  background: var(--lm-tile);
+}
+
+.dtl-scene-media img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 20%;
+}
+
+/* 白釉杯是横幅裁切，换成 3:2 取景，完整留下杯身、面包与鲜橙 */
+.dtl-scene.is-breakfast .dtl-scene-media {
+  aspect-ratio: 3 / 2;
+}
+
+.dtl-scene.is-breakfast .dtl-scene-media img {
+  object-position: 50% 50%;
+}
+
+/* 说明句与图顶对齐、样图来源落在这一列的底部，读起来像图下的图注 */
+.dtl-scene-copy {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--lm-space-4);
+  min-width: 0;
+}
+
+.dtl-scene-line {
+  max-width: 26ch;
+  color: var(--lm-ink);
+  font-size: clamp(var(--lm-text-lg), 1.5vw, var(--lm-title-sm));
+  font-weight: var(--lm-weight-medium);
+  line-height: var(--lm-leading-body);
+  letter-spacing: var(--lm-tracking-cjk);
+  text-wrap: pretty;
+}
+
+.dtl-scene-source {
+  margin-top: var(--lm-space-3);
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  line-height: var(--lm-leading-body);
+  text-wrap: pretty;
+}
+
+/* ------------------------------------------------------------------ */
+/* 规格信息：沿用 .dtl-attrs 的语义与分隔线，只按真实数据排成几行       */
+/* ------------------------------------------------------------------ */
+
+.dtl-specinfo .dtl-attrs {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* ------------------------------------------------------------------ */
+/* 同类在售：同分类其它在售商品，没有数据时整块不渲染                  */
+/* ------------------------------------------------------------------ */
+
+.dtl-related-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: var(--lm-space-2);
+  color: var(--lm-ink-secondary);
+  text-underline-offset: 3px;
+}
+
+.dtl-related-link:hover,
+.dtl-related-link:focus-visible {
+  color: var(--lm-ink);
+  text-decoration: underline;
+}
+
+.dtl-related-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(var(--lm-space-4), 1.8vw, var(--lm-space-6));
+}
+
+.dtl-related-grid .lm-card-body h3 {
+  font-size: var(--lm-text);
+}
+
+/* ------------------------------------------------------------------ */
+/* 窄屏：说明留在图下、同类在售收成两列                                */
+/* ------------------------------------------------------------------ */
+
+@media (max-width: 920px) {
+  .dtl-scene-body {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    gap: var(--lm-space-4);
+  }
+
+  .dtl-scene-line {
+    max-width: 34ch;
+    font-size: var(--lm-text-lg);
+  }
+
+  .dtl-scene-source {
+    margin-top: var(--lm-space-2);
+  }
+
+  .dtl-related-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .dtl-service {
+    margin-top: var(--lm-space-4);
+    padding-top: var(--lm-space-3);
+    gap: var(--lm-space-1) var(--lm-space-3);
+  }
+
+  .dtl-guide {
+    margin-top: var(--lm-space-3);
+  }
+
+  .dtl-scene-line {
+    line-height: 1.7;
+  }
+
+  .dtl-related-grid {
+    gap: var(--lm-space-3);
+  }
+
+  .dtl-related-grid .lm-card-body h3 {
+    font-size: var(--lm-text-sm);
+  }
+
+  .dtl-related-grid .lm-card-foot .lm-price {
+    font-size: var(--lm-text-sm);
+  }
+}

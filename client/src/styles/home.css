@@ -652,6 +652,14 @@ a.cover-link {
   font-weight: var(--lm-weight-semi);
 }
 
+/* 样板图说明：图片只说明款式，颜色与规格以所选规格为准 */
+.quick-photo-note {
+  margin: 6px 0;
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  line-height: 1.6;
+}
+
 .quick-quantity {
   display: flex;
   align-items: center;

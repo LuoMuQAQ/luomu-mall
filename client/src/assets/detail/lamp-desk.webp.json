@@ -1,0 +1,9 @@
+{
+  "kind": "crop",
+  "source": "client/src/assets/home/desk.webp",
+  "sourceNote": "首页「给书桌留点白」场景，AI 生成的视觉样图",
+  "crop": { "left": 860, "top": 40, "right": 1560, "bottom": 740, "width": 700, "height": 700 },
+  "products": ["LM-SPU-06"],
+  "note": "从清晨书桌场景裁出，保留台灯与桌面、墙面光影、书本和键盘的关系。样图，非实拍；正式售卖前需按实际款式与颜色重拍。",
+  "createdAt": "2026-12-12T13:42:00.000Z"
+}

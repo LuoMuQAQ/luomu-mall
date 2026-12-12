@@ -798,3 +798,25 @@
     width: 100%;
   }
 }
+
+/* 经营概览 · 指标口径说明（DashboardPage 的 details，键盘可展开） */
+.adc-kpi-help {
+  padding: 10px 18px 12px;
+  border-top: 1px solid var(--lm-line-subtle);
+  background: var(--lm-soft);
+  color: var(--lm-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.adc-kpi-help > summary {
+  width: fit-content;
+  color: var(--lm-ink-secondary);
+  font-weight: var(--lm-weight-medium);
+  cursor: pointer;
+}
+
+.adc-kpi-help > p {
+  max-width: 92ch;
+  margin-top: 6px;
+}

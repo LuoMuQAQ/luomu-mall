@@ -13,6 +13,7 @@ import { StoreLayout } from "./StoreLayout";
 import { Empty, ResourceState } from "./StoreUI";
 import "../../styles/store.css";
 import "../../styles/store-catalog.css";
+import "../../styles/store-detail.css";
 import "../../styles/store-checkout.css";
 import "../../styles/store-account.css";
 import "../../styles/home.css";

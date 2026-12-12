@@ -91,6 +91,7 @@ export function Cover({ products, onPick }: {
               key={code}
               className="cover-pin"
               type="button"
+              data-pick-id={item.id}
               style={{ "--x": x + "%", "--y": y + "%", "--mx": mx + "%", "--my": my + "%" } as CSSProperties}
               aria-label={`选购${item.title}，${money(item.minPriceCents)}${item.minPriceCents < item.maxPriceCents ? "起" : ""}`}
               aria-haspopup="dialog"

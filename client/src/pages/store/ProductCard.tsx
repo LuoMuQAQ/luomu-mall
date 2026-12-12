@@ -74,9 +74,9 @@ export function ProductCard({
             {title}
           </Link>
         </h3>
-        {!compact && (
-          <p className="lm-card-sub" title={subtitle ?? undefined}>
-            {subtitle || "落木日常百货"}
+        {!compact && subtitle && (
+          <p className="lm-card-sub" title={subtitle}>
+            {subtitle}
           </p>
         )}
         <div className="lm-card-foot">
@@ -90,6 +90,7 @@ export function ProductCard({
               className="lm-card-add"
               aria-label={`选择${title}的规格`}
               aria-haspopup="dialog"
+              data-pick-id={id}
               disabled={soldOut}
               onClick={() => onQuickShop(id)}
             >
@@ -97,7 +98,7 @@ export function ProductCard({
             </button>
           ) : null}
         </div>
-        {!compact && (
+        {!compact && (reviewCount > 0 || salesCount > 0) && (
           <span className="lm-card-stats">
             {reviewCount > 0 && (
               <span className="lm-card-rating-group">
@@ -105,7 +106,7 @@ export function ProductCard({
                 <span>（{number(reviewCount)} 条评价）</span>
               </span>
             )}
-            <span className="lm-card-sales">已售 {number(salesCount)}</span>
+            {salesCount > 0 && <span className="lm-card-sales">已售 {number(salesCount)}</span>}
           </span>
         )}
       </div>

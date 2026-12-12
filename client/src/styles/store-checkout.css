@@ -454,6 +454,15 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 「还差多少」单独占一行并强调：和「未计入当前金额」的阶段说明挤在一段会糊成一片 */
+.bag-promo-gap {
+  display: block;
+  color: var(--lm-promo);
+  font-size: 12.5px;
+  font-weight: var(--lm-weight-semi);
+  font-variant-numeric: tabular-nums;
+}
+
 .bag-submit {
   width: 100%;
   min-height: 46px;
@@ -550,6 +559,11 @@
 
   .bag-page {
     padding-bottom: calc(112px + env(safe-area-inset-bottom));
+  }
+
+  /* 固定结算栏停在地面之上：页脚最后一行（含管理后台入口）也要能点到。 */
+  body:has(.bag-bar) .lm-footer {
+    padding-bottom: calc(104px + env(safe-area-inset-bottom));
   }
 
   .bag-bar {
