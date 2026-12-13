@@ -5,7 +5,7 @@
  * 覆盖七件事：
  *   1. 结构顺序：面包屑 → 左图右购买区 → 使用场景 → 规格信息 → 购买评价 → 同类在售 → 底部固定栏；
  *   2. 场景只对已核对款式的两台商品（LM-SPU-06 台灯 / LM-SPU-11 白釉杯）启用，商家换主图就撤下；
- *   3. 场景来自商品资料：一句商品短说明 + 样图来源，没有新编卖点、没有轮播与促销层；
+ *   3. 场景只给顾客留下图、场景名与「AI 场景示意图」标识；来源、裁切与重拍要求留在素材 JSON；
  *   4. 移动端取景：按真实 object-fit / object-position 算出可见画面，主体不被裁掉；
  *   5. 首屏服务信息只出现一次，规格信息只写接口里有的真实数据；
  *   6. 未确认（规格失效 / 售罄 / 无规格）时主操作先引导确认，已确认状态不多一次点击；
@@ -16,7 +16,7 @@
  * 结果写入 docs/qa/artifacts/round2/detail/（report.json + 截图）。只读页面，除登录接口外不写数据。
  */
 import { execSync } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -383,15 +383,38 @@ try {
       Boolean(state.src?.includes(imageKey)) && state.src !== state.stageSrc,
       `${state.src} ≠ ${state.stageSrc}`,
     );
+    const expectedLine =
+      detail.description && detail.description !== detail.subtitle ? detail.description : null;
     check(
-      `${label} 说明句来自商品资料（subtitle）而不是新编卖点`,
-      state.line === (detail.subtitle ?? detail.description),
-      `${state.line} / 资料：${detail.subtitle}`,
+      `${label} 场景说明不重复首屏副标题，只保留商品资料里不同的描述`,
+      state.line === expectedLine,
+      `${state.line ?? "(无说明)"} / 资料：${detail.description ?? detail.subtitle ?? "(无)"}`,
     );
     check(
-      `${label} 标注样图与来源、说明正式售卖前需重拍`,
-      /样图/.test(state.source ?? "") && /来源/.test(state.source ?? "") && /重拍/.test(state.source ?? ""),
+      `${label} 场景说明不等于首屏副标题`,
+      !detail.subtitle || state.line !== detail.subtitle,
+      `${state.line ?? "(无说明)"} / 副标题：${detail.subtitle ?? "(无)"}`,
+    );
+    check(
+      `${label} 顾客只看到 AI 场景示意标识，看不到内部制作说明`,
+      /AI 场景示意图/.test(state.source ?? "") &&
+        !/来源|重拍|正式售卖/.test(state.source ?? "") &&
+        /当前选择/.test(state.source ?? ""),
       state.source,
+    );
+    const meta = JSON.parse(
+      await readFile(join(repo, `client/src/assets/detail/${imageKey}.webp.json`), "utf8"),
+    );
+    check(
+      `${label} 素材元数据保存来源、裁切与关联编码`,
+      meta.source?.includes("assets/home/") &&
+        meta.crop?.width > 0 &&
+        meta.crop?.height > 0 &&
+        Array.isArray(meta.products) &&
+        meta.products.includes(product.spu) &&
+        /样图/.test(meta.note ?? "") &&
+        /重拍/.test(meta.note ?? ""),
+      `${meta.source} / ${meta.crop?.width}×${meta.crop?.height} / ${meta.products?.join(",")}`,
     );
     check(
       `${label} 场景区只有一张图，没有轮播箭头、白点或促销层`,
@@ -507,8 +530,8 @@ try {
       `${guided.path} / ${guided.guide}`,
     );
     check(
-      "提示写明请先确认规格与数量，并以 role=status 播报",
-      /请先确认规格与数量/.test(guided.guide ?? "") && guided.role === "status",
+      "提示给出可读原因并以 role=status 播报",
+      /请先(选择可购买的规格|确认规格与数量)/.test(guided.guide ?? "") && guided.role === "status",
       `${guided.role} ${guided.guide}`,
     );
     check(
@@ -535,10 +558,14 @@ try {
     await context.close();
   }
 
-  /* ── 7. 全部分规格售罄：主操作仍可点，但只会引导确认 ─────────── */
+  /* ── 7. 全部规格售罄：明确提示，不给无法完成的改选任务 ───────── */
   {
-    console.log("无可用规格 · 主操作也要先引导");
+    console.log("无可用规格 · 禁用购买并说明暂时售罄");
     const { context, page } = await makePage(1440, 900);
+    const requests = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST") requests.push(request.url());
+    });
     await page.route(/\/api\/catalog\/products\/6$/, async (route) => {
       const response = await route.fetch();
       const body = await response.json();
@@ -548,22 +575,28 @@ try {
     await openDetail(page, LAMP.id);
     const before = await page.evaluate(() => ({
       disabled: document.querySelector(".dtl-buy-now")?.disabled ?? null,
+      addDisabled: document.querySelector(".dtl-add-cart")?.disabled ?? null,
       specText: document.querySelector(".dtl-spec-selected")?.textContent?.trim() ?? null,
       stock: document.querySelector(".dtl-stock")?.textContent?.trim() ?? null,
-    }));
-    await page.locator(".dtl-buy-now").click();
-    await page.waitForTimeout(400);
-    const after = await page.evaluate(() => ({
-      path: window.location.pathname,
-      guide: document.querySelector(".dtl-guide")?.textContent?.replace(/\s+/g, " ").trim() ?? null,
-      focused: document.activeElement?.className ?? null,
+      price: document.querySelector(".dtl-price")?.textContent?.trim() ?? null,
+      subtotal: document.querySelector(".dtl-subtotal")?.textContent?.trim() ?? null,
+      barDisabled: document.querySelector(".dtl-buybar-buy")?.disabled ?? null,
     }));
     check(
-      "全部售罄时主操作仍可点，点击后只提示确认",
-      before.disabled === false && after.path === `/products/${LAMP.id}` && /请先确认规格与数量/.test(after.guide ?? ""),
-      `${before.stock} / ${after.guide}`,
+      "全部售罄时购买入口禁用并写明暂时售罄",
+      before.disabled === true &&
+        before.addDisabled === true &&
+        before.stock === "暂时售罄" &&
+        before.specText === "暂无可选规格",
+      `${before.stock} / ${before.specText} / 主按钮禁用 ${before.disabled}`,
     );
-    check("无可用规格时焦点同样回到规格区", /dtl-specs/.test(after.focused ?? ""), after.focused);
+    check(
+      "全部售罄时不展示替代颜色合计",
+      !before.subtotal && before.price === "¥289.00 – ¥297.00",
+      `${before.price} / ${before.subtotal ?? "(无合计)"}`,
+    );
+    check("全部售罄时手机固定栏同样禁用", before.barDisabled === true, String(before.barDisabled));
+    check("全部售罄时没有任何写请求", requests.length === 0 && new URL(page.url()).pathname === `/products/${LAMP.id}`, requests.join(", ") || "无");
     await context.close();
   }
 
@@ -800,8 +833,11 @@ try {
     }));
     check("无评价商品保留空态说明", /还没有顾客评价/.test(empty.empty ?? ""), empty.empty);
 
-    const keyboard = await apiGet("/catalog/products/1/reviews?pageSize=10");
-    await openDetail(page, 1);
+    const catalog = await apiGet("/catalog/products?pageSize=100");
+    const reviewed = (catalog.items ?? []).find((item) => item.reviewCount > 0);
+    if (!reviewed) throw new Error("当前数据没有带评价的商品，无法验证评价呈现。");
+    const keyboard = await apiGet(`/catalog/products/${reviewed.id}/reviews?pageSize=10`);
+    await openDetail(page, reviewed.id);
     const review = await page.evaluate(() => {
       const node = document.querySelector(".dtl-review");
       return {

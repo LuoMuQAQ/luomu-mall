@@ -1131,7 +1131,6 @@
   font-weight: var(--lm-weight-semi);
   line-height: 1.5;
   letter-spacing: var(--lm-tracking-cjk);
-  min-height: 3em;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;

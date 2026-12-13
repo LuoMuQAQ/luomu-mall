@@ -3,11 +3,12 @@ import { ArrowRight, Check, ShoppingBag } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { api, query, useAction, useResource } from "../../lib/api";
 import { money } from "../../lib/format";
-import { withQuickPick } from "../../lib/pickRedirect";
+import { resolveQuickPick, withQuickPick } from "../../lib/pickRedirect";
 import { ProductPhoto, samplePhotoNotice } from "../../components/ProductPhoto";
 import { useStore } from "./StoreContext";
 import { Feedback, Modal, Quantity, ResourceState } from "./StoreUI";
-import type { ProductDetail } from "./types";
+import type { QuantityControl } from "./StoreUI";
+import type { ProductDetail, Sku } from "./types";
 
 export interface Pick {
   id: number;
@@ -15,50 +16,18 @@ export interface Pick {
   quantity?: number;
   /** true 表示选择来自地址（登录回跳、刷新、前进后退），恢复前要按当前库存复核。 */
   restored?: boolean;
+  skuInvalid?: boolean;
+  quantityInvalid?: boolean;
 }
 
-interface RestoredSelection {
-  skuId?: number;
-  quantity: number;
-  notice: string;
+function clampQuantity(value: number, stock: number) {
+  return Math.max(1, Math.min(value, stock, 999));
 }
 
 /**
- * 用当前商品的 SKU 复核地址里带回的选择：规格归属、在售、库存与 1–999 的件数。
- * 规格失效或库存减少时不用旧值继续，改成可解释的提示并要求顾客重新确认。
+ * 快捷选购弹窗。地址恢复的判定全部交给 `resolveQuickPick`，这里只负责展示与交互：
+ * 原规格失效时清空选中态、数量需确认时先让顾客确认，成功后保留弹窗展示结果。
  */
-function validateSelection(pick: Pick, product: ProductDetail): RestoredSelection | null {
-  const fallback = product.skus.find((option) => option.stock > 0);
-  const requested = pick.skuId === undefined ? undefined : product.skus.find((option) => option.id === pick.skuId);
-  const wanted = pick.quantity ?? 1;
-
-  if (pick.skuId !== undefined && !requested) {
-    return { skuId: fallback?.id, quantity: 1, notice: "登录前选择的规格已失效，请重新选择规格后再加入购物袋。" };
-  }
-  if (requested && requested.stock <= 0) {
-    return {
-      skuId: fallback?.id,
-      quantity: 1,
-      notice: `登录前选择的「${requested.specSummary}」已售罄，请改选其它规格。`,
-    };
-  }
-  const chosen = requested ?? fallback;
-  if (!chosen) return { quantity: 1, notice: "该商品暂时售罄，暂时无法加入购物袋。" };
-  const capped = Math.min(wanted, chosen.stock, 999);
-  if (capped < wanted) {
-    return {
-      skuId: chosen.id,
-      quantity: Math.max(1, capped),
-      notice: `库存已减少为 ${chosen.stock} 件，数量调整为 ${Math.max(1, capped)} 件，请确认后加入购物袋。`,
-    };
-  }
-  return {
-    skuId: chosen.id,
-    quantity: capped,
-    notice: `已恢复登录前的选择：${chosen.specSummary} × ${capped}。确认后点「加入购物袋」。`,
-  };
-}
-
 export function QuickShop({
   pick,
   onClose,
@@ -70,43 +39,119 @@ export function QuickShop({
   onCommitted?: () => void;
 }) {
   const item = useResource<ProductDetail>(`/catalog/products/${pick.id}`);
-  const [skuId, setSkuId] = useState(pick.skuId);
-  const [quantity, setQuantity] = useState(pick.quantity ?? 1);
+  const [skuId, setSkuId] = useState<number>();
+  const [quantity, setQuantity] = useState(1);
   const [restoreNotice, setRestoreNotice] = useState("");
-  const { user, loading, refreshCart } = useStore();
+  const [needsQuantityConfirm, setNeedsQuantityConfirm] = useState(false);
+  const [selectionBlocked, setSelectionBlocked] = useState(false);
+  const [restorePending, setRestorePending] = useState(Boolean(pick.restored));
+  const { user, loading, refreshCart, sessionGeneration, isSessionCurrent } = useStore();
   const action = useAction();
   const navigate = useNavigate();
   const location = useLocation();
   // 恢复只做一次：后续切规格、改数量都不应被旧地址覆盖。
   const pendingRestore = useRef(pick.restored ? pick : null);
+  const quantityControl = useRef<QuantityControl>(null);
+  const alive = useRef(true);
+  const request = useRef<AbortController | null>(null);
   const product = item.data;
-  const sku = product?.skus.find((option) => option.stock > 0 && (!skuId || option.id === skuId));
-  const count = Math.min(quantity, sku?.stock ?? 0, 999);
-  const photoNote = product && samplePhotoNotice(product, sku?.specSummary);
 
   useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      request.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!product) return;
     const wanted = pendingRestore.current;
-    if (!product || !wanted) return;
     pendingRestore.current = null;
-    const restored = validateSelection(wanted, product);
-    if (!restored) return;
-    if (restored.skuId !== undefined) setSkuId(restored.skuId);
-    setQuantity(restored.quantity);
-    setRestoreNotice(restored.notice);
+    if (!wanted) {
+      setRestorePending(false);
+      return;
+    }
+    const resolved = resolveQuickPick(wanted, product);
+    setSkuId(resolved.skuId);
+    setQuantity(resolved.quantity);
+    setRestoreNotice(resolved.notice);
+    setNeedsQuantityConfirm(resolved.needsQuantityConfirm);
+    setSelectionBlocked(resolved.status === "reselect" || resolved.status === "soldout");
+    setRestorePending(false);
   }, [product]);
 
+  const sku = restorePending
+    ? undefined
+    : product?.skus.find((option) => option.stock > 0 && option.id === skuId) ??
+      (selectionBlocked ? undefined : product?.skus.find((option) => option.stock > 0));
+  const count = sku ? clampQuantity(quantity, sku.stock) : 0;
+  const soldOut = Boolean(product && !product.skus.some((option) => option.stock > 0));
+  const photoNote = product && samplePhotoNotice(product, sku?.specSummary);
+  // 本地打开时商品刚好售罄也要说明原因；地址回跳的结论已经带有提示。
+  const statusNotice =
+    restoreNotice || (soldOut && !sku ? "该商品暂时售罄，暂时无法加入购物袋。" : "");
+  const noticeWarning =
+    needsQuantityConfirm || selectionBlocked || (!restoreNotice && Boolean(soldOut && !sku));
+
+  function changeQuantity(value: number) {
+    setQuantity(value);
+    setRestoreNotice("");
+    setNeedsQuantityConfirm(false);
+    action.clear();
+  }
+
+  function selectSku(option: Sku) {
+    if (option.stock < 1 || action.busy) return;
+    // 重复点击同一颜色保留当前有效数量；真正切换颜色才按既有规则回到 1 件。
+    if (sku?.id !== option.id) setQuantity(1);
+    setSkuId(option.id);
+    setSelectionBlocked(false);
+    setRestoreNotice("");
+    setNeedsQuantityConfirm(false);
+    action.clear();
+  }
+
+  function confirmQuantity() {
+    setNeedsQuantityConfirm(false);
+    setRestoreNotice("");
+    action.clear();
+  }
+
   function add() {
-    if (!sku || !count) return;
+    if (!sku || action.busy) return;
+    // 输入框可能尚未失焦（尤其触屏）：先提交最终值，再按这个值展示与请求。
+    const committed = quantityControl.current?.commit();
+    if (needsQuantityConfirm && committed === undefined) return;
+    const finalQuantity = clampQuantity(committed ?? quantity, sku.stock);
+    setQuantity(finalQuantity);
+    setNeedsQuantityConfirm(false);
+    setRestoreNotice("");
     if (!user) {
       // 回跳地址 = 当前页（含专题、关键词、分类、价格、排序、分页与锚点）+ 本次选择。
       const here = location.pathname + location.search + location.hash;
-      const redirect = withQuickPick(here, { id: pick.id, skuId: sku.id, quantity: count });
+      const redirect = withQuickPick(here, { id: pick.id, skuId: sku.id, quantity: finalQuantity });
       navigate("/login" + query({ redirect }));
       return;
     }
+    const generation = sessionGeneration;
+    const controller = new AbortController();
+    request.current = controller;
     void action.run(async () => {
-      await api("/cart/items", { method: "POST", json: { skuId: sku.id, quantity: count } });
+      try {
+        await api("/cart/items", {
+          method: "POST",
+          json: { skuId: sku.id, quantity: finalQuantity },
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        throw error;
+      }
+      // 关闭弹窗、切换账户或打开另一件商品后，旧响应不得改动当前界面。
+      if (!alive.current || !isSessionCurrent(generation)) return;
       await refreshCart();
+      if (!alive.current || !isSessionCurrent(generation)) return;
       onCommitted?.();
     }, "已加入购物袋");
   }
@@ -138,7 +183,7 @@ export function QuickShop({
                   key={option.id}
                   aria-pressed={sku?.id === option.id}
                   disabled={option.stock < 1 || action.busy}
-                  onClick={() => { setSkuId(option.id); setQuantity(1); setRestoreNotice(""); action.clear(); }}
+                  onClick={() => selectSku(option)}
                 >
                   {sku?.id === option.id && <Check size={14} />}
                   {option.specSummary}{option.stock < 1 && " · 售罄"}
@@ -146,26 +191,45 @@ export function QuickShop({
               ))}
             </div>
           </fieldset>
-          {sku ? (
+          {sku && (
             <div className="quick-quantity">
-              <Quantity key={sku.id} value={count} max={sku.stock} disabled={action.busy}
-                onChange={(value) => { setQuantity(value); setRestoreNotice(""); action.clear(); }} />
+              <Quantity
+                key={sku.id}
+                value={count}
+                max={sku.stock}
+                disabled={action.busy}
+                controlRef={quantityControl}
+                onChange={changeQuantity}
+              />
               <span>库存 {sku.stock} 件</span>
               <strong>合计 {money(count * sku.priceCents)}</strong>
             </div>
-          ) : (
-            <p role="status">{product.skus.some((s) => s.stock > 0) ? "原规格已不可用，请重新选择。" : "暂时售罄"}</p>
           )}
-          {restoreNotice && <p className="lm-restore-note" role="status">{restoreNotice}</p>}
-          {!restoreNotice && count > 0 && quantity > count && (
-            <p role="status">库存发生变化，请确认新的数量。</p>
+          {statusNotice && (
+            <div
+              className={noticeWarning ? "lm-restore-note is-warning" : "lm-restore-note"}
+              role="status"
+            >
+              <span>{statusNotice}</span>
+              {needsQuantityConfirm && sku && (
+                <button type="button" className="lm-btn compact lm-confirm-qty" onClick={confirmQuantity}>
+                  确认数量 {count} 件
+                </button>
+              )}
+            </div>
           )}
           <Feedback error={action.error} notice={action.notice} />
           {action.notice ? (
             <Link className="lm-btn primary" to="/cart">查看购物袋 <ArrowRight size={16} /></Link>
           ) : (
-            <button type="button" className="lm-btn primary" onClick={add} disabled={!sku || loading || action.busy}>
-              <ShoppingBag size={17} /> {action.busy ? "加入中…" : user ? "加入购物袋" : "登录后加入购物袋"}
+            <button
+              type="button"
+              className="lm-btn primary"
+              onClick={add}
+              disabled={!sku || loading || action.busy || needsQuantityConfirm}
+            >
+              <ShoppingBag size={17} />{" "}
+              {soldOut ? "暂时售罄" : action.busy ? "加入中…" : user ? "加入购物袋" : "登录后加入购物袋"}
             </button>
           )}
         </div>

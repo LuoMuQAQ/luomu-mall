@@ -7,9 +7,11 @@ import {
 } from "../../client/src/lib/productPhotoSource.ts";
 import {
   hasQuickPick,
+  resolveQuickPick,
   readQuickPick,
   withQuickPick,
   withoutQuickPick,
+  withoutQuickPickHref,
 } from "../../client/src/lib/pickRedirect.ts";
 
 /* ── 商品图来源边界（第二轮 P0-2） ───────────────────────────── */
@@ -118,13 +120,162 @@ test("pick 缺失或非法时不当成快捷选购", () => {
   }
 });
 
-test("非法 sku 或超范围数量留空，交给弹窗按当前库存复核", () => {
+test("非法 sku 或超范围数量留空并标记为损坏参数", () => {
   assert.deepEqual(readQuickPick(new URLSearchParams("pick=6&sku=-1&qty=1000")), {
     id: 6,
     skuId: undefined,
     quantity: undefined,
     restored: true,
+    skuInvalid: true,
+    quantityInvalid: true,
   });
+  assert.deepEqual(readQuickPick(new URLSearchParams("pick=6&sku=&qty=")), {
+    id: 6,
+    skuId: undefined,
+    quantity: undefined,
+    restored: true,
+    skuInvalid: true,
+    quantityInvalid: true,
+  });
+});
+
+/* ── 共享恢复判定：弹窗与详情页的唯一结论来源 ───────────────── */
+
+const SKUS = [
+  { id: 17, stock: 5, specSummary: "米白" },
+  { id: 16, stock: 4, specSummary: "岩灰" },
+  { id: 18, stock: 0, specSummary: "墨黑" },
+];
+const PRODUCT = { id: 6, skus: SKUS };
+
+test("规格与数量有效时恢复成功，只提示确认", () => {
+  const result = resolveQuickPick(
+    { id: 6, skuId: 17, quantity: 2, restored: true },
+    PRODUCT,
+  );
+  assert.equal(result.status, "restored");
+  assert.equal(result.skuId, 17);
+  assert.equal(result.quantity, 2);
+  assert.equal(result.needsQuantityConfirm, false);
+  assert.match(result.notice, /已恢复登录前的选择/);
+});
+
+test("原规格售罄时不回退到第一件有货的规格", () => {
+  const result = resolveQuickPick(
+    { id: 6, skuId: 18, quantity: 2, restored: true },
+    PRODUCT,
+  );
+  assert.equal(result.status, "reselect");
+  assert.equal(result.skuId, undefined, "不能把选择换成岩灰");
+  assert.equal(result.quantity, 1);
+  assert.match(result.notice, /墨黑/);
+  assert.match(result.notice, /售罄/);
+});
+
+test("不存在的规格与其它商品的规格都要求重选", () => {
+  for (const skuId of [999, 31, 0, -1]) {
+    const result = resolveQuickPick({ id: 6, skuId, quantity: 1, restored: true }, PRODUCT);
+    assert.equal(result.status, "reselect", `sku ${skuId}`);
+    assert.equal(result.skuId, undefined);
+    assert.doesNotMatch(result.notice, /已恢复登录前的选择/);
+  }
+});
+
+test("商品归属不一致时不把选择套到当前页", () => {
+  const result = resolveQuickPick(
+    { id: 11, skuId: 17, quantity: 1, restored: true },
+    PRODUCT,
+    { pageProductId: 6 },
+  );
+  assert.equal(result.status, "reselect");
+  assert.equal(result.skuId, undefined);
+  assert.match(result.notice, /不一致/);
+});
+
+test("显式非法的数量与超范围数量都要求确认，不冒充已恢复", () => {
+  for (const [quantity, quantityInvalid] of [
+    [undefined, true],
+    [-1, true],
+    [0, true],
+    [1.5, true],
+    [1000, true],
+  ]) {
+    const result = resolveQuickPick(
+      { id: 6, skuId: 17, quantity, quantityInvalid, restored: true },
+      PRODUCT,
+    );
+    assert.equal(result.status, "quantity", `qty ${quantity}`);
+    assert.equal(result.skuId, 17);
+    assert.equal(result.quantity, 1);
+    assert.equal(result.needsQuantityConfirm, true);
+    assert.doesNotMatch(result.notice, /已恢复登录前的选择/);
+  }
+});
+
+test("库存减少时保留原规格并展示调整后的数量", () => {
+  const result = resolveQuickPick(
+    { id: 6, skuId: 17, quantity: 8, restored: true },
+    { id: 6, skus: [{ ...SKUS[0], stock: 3 }, SKUS[1], SKUS[2]] },
+  );
+  assert.equal(result.status, "quantity");
+  assert.equal(result.skuId, 17);
+  assert.equal(result.quantity, 3);
+  assert.equal(result.needsQuantityConfirm, true);
+  assert.match(result.notice, /库存已减少为 3 件/);
+});
+
+test("全部规格售罄时只给出暂时售罄，不提供改选任务", () => {
+  const result = resolveQuickPick(
+    { id: 6, skuId: 17, quantity: 2, restored: true },
+    { id: 6, skus: SKUS.map((sku) => ({ ...sku, stock: 0 })) },
+  );
+  assert.equal(result.status, "soldout");
+  assert.equal(result.skuId, undefined);
+  assert.match(result.notice, /暂时售罄/);
+  assert.doesNotMatch(result.notice, /改选/);
+});
+
+test("只带商品时按普通打开预选第一件有货的规格，不虚报恢复", () => {
+  const result = resolveQuickPick({ id: 6, restored: true }, PRODUCT);
+  assert.equal(result.status, "normal");
+  assert.equal(result.skuId, 17);
+  assert.equal(result.quantity, 1);
+  assert.equal(result.notice, "");
+});
+
+test("缺少规格却带数量时不把数量套到任意颜色", () => {
+  const result = resolveQuickPick({ id: 6, quantity: 2, restored: true }, PRODUCT);
+  assert.equal(result.status, "reselect");
+  assert.equal(result.skuId, undefined);
+  assert.match(result.notice, /缺少规格/);
+});
+
+test("有有效规格但缺少数量时按 1 件恢复并说明", () => {
+  const result = resolveQuickPick({ id: 6, skuId: 17, restored: true }, PRODUCT);
+  assert.equal(result.status, "restored");
+  assert.equal(result.skuId, 17);
+  assert.equal(result.quantity, 1);
+  assert.match(result.notice, /数量按 1 件显示/);
+});
+
+test("清理选购参数时保留重复业务参数与锚点", () => {
+  const href = withoutQuickPickHref({
+    pathname: "/products",
+    search:
+      "?topic=desk&ref=a&ref=b&pick=6&sku=17&qty=2&keyword=%E5%8F%B0%E7%81%AF&sort=price_asc&page=2",
+    hash: "#cat-topic-title",
+  });
+  const url = new URL(href, "https://store.invalid");
+  assert.equal(url.pathname, "/products");
+  assert.deepEqual(url.searchParams.getAll("ref"), ["a", "b"]);
+  assert.equal(url.searchParams.get("topic"), "desk");
+  assert.equal(url.searchParams.get("keyword"), "台灯");
+  assert.equal(url.searchParams.get("sort"), "price_asc");
+  assert.equal(url.searchParams.get("page"), "2");
+  assert.equal(url.hash, "#cat-topic-title");
+  assert.equal(url.searchParams.has("pick"), false);
+  assert.equal(url.searchParams.has("sku"), false);
+  assert.equal(url.searchParams.has("qty"), false);
 });
 
 test("回跳地址保留来源、筛选与锚点，只替换快捷选购参数", () => {

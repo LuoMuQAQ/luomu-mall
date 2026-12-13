@@ -352,7 +352,7 @@ export function ProductsPage() {
     { keepPreviousData: true },
   );
   // 登录回跳、刷新与前进后退都从地址恢复同一件商品的选购弹窗。
-  const { pick, open: openQuickShop, close: closeQuickShop, clearParams } = useQuickPick(
+  const { pick, open: openQuickShop, close: closeQuickShop, commit } = useQuickPick(
     Boolean(products.data),
   );
 
@@ -508,6 +508,7 @@ export function ProductsPage() {
             <ChevronDown size={15} aria-hidden="true" />
             <select
               aria-label="排序方式"
+              data-pick-fallback
               value={sort}
               onChange={(event) =>
                 update({ sort: event.target.value === "default" ? undefined : event.target.value })
@@ -674,7 +675,7 @@ export function ProductsPage() {
         )}
       </FilterDrawer>
 
-      {pick && <QuickShop key={pick.id} pick={pick} onClose={closeQuickShop} onCommitted={clearParams} />}
+      {pick && <QuickShop key={pick.id} pick={pick} onClose={closeQuickShop} onCommitted={commit} />}
     </div>
   );
 }

@@ -668,6 +668,30 @@ a.cover-link {
   padding-top: 6px;
 }
 
+/* 回跳复核说明：提示、确认数量与后续购买操作分开 */
+.lm-restore-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--lm-radius-sm);
+  background: var(--lm-soft);
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+  line-height: 1.65;
+}
+
+.lm-restore-note.is-warning {
+  background: var(--lm-warning-soft);
+}
+
+.lm-restore-note .lm-confirm-qty {
+  flex: none;
+  margin-left: auto;
+}
+
 .quick-quantity span {
   color: var(--lm-muted);
   font-size: var(--lm-text-xs);

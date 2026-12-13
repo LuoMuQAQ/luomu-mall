@@ -8,13 +8,19 @@ import {
   MessageSquare,
   ShoppingBag,
   Ticket,
+  TriangleAlert,
   Truck,
 } from "lucide-react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { api, newSubmissionKey, query, useAction, useResource } from "../../lib/api";
 import { date, money, number } from "../../lib/format";
-import { ProductPhoto, samplePhotoNotice } from "../../components/ProductPhoto";
 import { productPhotoSource } from "../../lib/productPhotoSource";
+import {
+  readQuickPick,
+  resolveQuickPick,
+  withoutQuickPickHref,
+} from "../../lib/pickRedirect";
+import { ProductPhoto, samplePhotoNotice } from "../../components/ProductPhoto";
 import cupBreakfast from "../../assets/detail/cup-breakfast.webp";
 import lampDesk from "../../assets/detail/lamp-desk.webp";
 import { markCheckoutBegin } from "./checkoutStorage";
@@ -30,6 +36,7 @@ import {
   ResourceState,
   ReviewPhotos,
 } from "./StoreUI";
+import type { QuantityControl } from "./StoreUI";
 import type { Page, ProductDetail, ProductSummary, Review, Sku } from "./types";
 
 const swatches: Record<string, string> = {
@@ -64,7 +71,6 @@ interface DetailScene {
   modifier: string;
   place: string;
   alt: string;
-  source: string;
 }
 
 const detailScenes: Record<string, DetailScene> = {
@@ -73,16 +79,12 @@ const detailScenes: Record<string, DetailScene> = {
     modifier: "is-desk",
     place: "清晨书桌",
     alt: "清晨书桌桌面上的晨光调光台灯，旁边是书本与键盘，墙面留着树影",
-    source:
-      "样图 · 来源：首页「给书桌留点白」清晨书桌场景（AI 视觉样图，正式售卖前需按实际款式重拍）",
   },
   "LM-SPU-11": {
     src: cupBreakfast,
     modifier: "is-breakfast",
     place: "早餐餐桌",
     alt: "早餐餐桌上的白釉手冲咖啡杯，亚麻桌布上摆着面包与鲜橙",
-    source:
-      "样图 · 来源：首页「早餐，慢慢吃」早餐场景（AI 视觉样图，正式售卖前需按实际釉色重拍）",
   },
 };
 
@@ -90,69 +92,8 @@ interface ProductReviews extends Page<Review & { nickname: string }> {
   distribution: { rating: number; count: number }[];
 }
 
-interface RestoredPick {
-  skuId?: number;
-  quantity: number;
-  notice: string;
-  /** true 表示这份回跳结果需要顾客重新确认：规格失效、售罄、商品不符或数量被下调。 */
-  needsConfirm: boolean;
-}
-
-/**
- * 登录回跳时按商品与规格校验恢复选择：只接受当前商品、仍然有货的 SKU，
- * 数量夹在 1–999 与库存之间。规格失效、售罄或库存减少都给出具体说明，不静默套用旧值。
- */
-function readRestoredPick(params: URLSearchParams, product: ProductDetail): RestoredPick | null {
-  if (!params.has("pick")) return null;
-  const pickId = Number(params.get("pick"));
-  const skuId = Number(params.get("sku"));
-  const rawQuantity = Number(params.get("qty"));
-  if (!Number.isSafeInteger(pickId) || pickId !== product.id) {
-    return {
-      quantity: 1,
-      notice: "登录回跳的商品与当前页面不一致，请重新选择规格。",
-      needsConfirm: true,
-    };
-  }
-  if (!Number.isSafeInteger(rawQuantity) || rawQuantity < 1) {
-    return {
-      quantity: 1,
-      notice: "登录前的数量无效，请重新选择后再加入购物袋。",
-      needsConfirm: true,
-    };
-  }
-  const sku = Number.isSafeInteger(skuId)
-    ? product.skus.find((option) => option.id === skuId)
-    : undefined;
-  if (!sku) {
-    return {
-      quantity: 1,
-      notice: "登录前选择的规格已不可用，请重新选择规格后再加入购物袋。",
-      needsConfirm: true,
-    };
-  }
-  if (sku.stock <= 0) {
-    return {
-      quantity: 1,
-      notice: `登录前选择的「${sku.specSummary}」已售罄，请改选其它规格。`,
-      needsConfirm: true,
-    };
-  }
-  const quantity = Math.min(rawQuantity, sku.stock, 999);
-  if (quantity < rawQuantity) {
-    return {
-      skuId: sku.id,
-      quantity,
-      notice: `库存已减少为 ${sku.stock} 件，数量调整为 ${quantity} 件，请确认后点「加入购物袋」。`,
-      needsConfirm: true,
-    };
-  }
-  return {
-    skuId: sku.id,
-    quantity,
-    notice: `已恢复登录前的选择：${sku.specSummary} × ${quantity}。确认后点「加入购物袋」。`,
-    needsConfirm: false,
-  };
+function clampQuantity(value: number, stock: number) {
+  return Math.max(1, Math.min(value, stock, 999));
 }
 
 /**
@@ -326,32 +267,40 @@ function RelatedSection({ product }: { product: ProductDetail }) {
 }
 
 function ProductView({ product }: { product: ProductDetail }) {
-  const { user, loading, refreshCart, coupons } = useStore();
+  const { user, loading, refreshCart, coupons, sessionGeneration, isSessionCurrent } = useStore();
   const navigate = useNavigate();
   const location = useLocation();
-  const [params, setParams] = useSearchParams();
-  const [restored] = useState(() => readRestoredPick(params, product));
+  const [params] = useSearchParams();
+  const [restored] = useState(() => {
+    const pick = readQuickPick(params);
+    return pick ? resolveQuickPick(pick, product, { pageProductId: product.id }) : null;
+  });
   const [skuId, setSkuId] = useState<number | undefined>(restored?.skuId);
   const [quantity, setQuantity] = useState(restored?.quantity ?? 1);
   const [restoreNotice, setRestoreNotice] = useState(restored?.notice ?? "");
-  // 恢复结果需要重新确认时，主操作先带顾客回规格区，不直接下单。
-  const [needsConfirm, setNeedsConfirm] = useState(restored?.needsConfirm ?? false);
+  // 数量来自库存调整或损坏参数时，先让顾客明确确认；确认只解除拦截，不发请求。
+  const [needsQuantityConfirm, setNeedsQuantityConfirm] = useState(
+    restored?.needsQuantityConfirm ?? false,
+  );
+  // 显式规格失效、属于其它商品或全部售罄时，顾客主动选规格前不预选任何颜色。
+  const [selectionBlocked, setSelectionBlocked] = useState(
+    restored?.status === "reselect" || restored?.status === "soldout",
+  );
   const [guideNotice, setGuideNotice] = useState("");
   const [photo, setPhoto] = useState(0);
   const [showCoupons, setShowCoupons] = useState(false);
   const [atEnd, setAtEnd] = useState(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const specsRef = useRef<HTMLFieldSetElement>(null);
+  const quantityControl = useRef<QuantityControl>(null);
   const action = useAction();
   const copy = useCopyCoupon();
 
-  // 回跳参数只用于恢复一次选择；清掉它们但保留路径上的其他筛选与定位。
+  // 回跳参数只用于恢复一次选择；清掉它们但保留业务参数、重复参数和锚点。
   useEffect(() => {
     if (!params.has("pick") && !params.has("sku") && !params.has("qty")) return;
-    const next = new URLSearchParams(params);
-    for (const key of ["pick", "sku", "qty"]) next.delete(key);
-    setParams(next, { replace: true });
-  }, [params, setParams]);
+    navigate(withoutQuickPickHref(location), { replace: true, preventScrollReset: true });
+  }, [location, navigate, params]);
 
   // 接近页面底部时收起移动端购买栏，避免遮住页脚。
   useEffect(() => {
@@ -367,8 +316,18 @@ function ProductView({ product }: { product: ProductDetail }) {
 
   const sku =
     product.skus.find(({ id, stock }) => id === skuId && stock > 0) ??
-    product.skus.find(({ stock }) => stock > 0);
-  const priceSku = sku ?? product.skus[0];
+    (selectionBlocked ? undefined : product.skus.find(({ stock }) => stock > 0));
+  const soldOut = product.skus.every(({ stock }) => stock <= 0);
+  const prices = product.skus.map(({ priceCents }) => priceCents);
+  const minPrice = prices.length ? Math.min(...prices) : undefined;
+  const maxPrice = prices.length ? Math.max(...prices) : undefined;
+  const priceLabel =
+    minPrice === undefined
+      ? undefined
+      : maxPrice !== undefined && maxPrice !== minPrice
+        ? `${money(minPrice)} – ${money(maxPrice)}`
+        : money(minPrice);
+  const shownQuantity = sku ? clampQuantity(quantity, sku.stock) : quantity;
   const pictures = [
     ...new Set([product.coverUrl, ...(product.gallery ?? [])].filter((src): src is string => Boolean(src))),
   ];
@@ -387,28 +346,48 @@ function ProductView({ product }: { product: ProductDetail }) {
     productPhotoSource({ spuCode: product.spuCode, coverUrl: product.coverUrl }).kind === "sample"
       ? detailScenes[product.spuCode]
       : undefined;
-  const sceneLine = product.subtitle ?? product.description;
+  // 只保留消费者能看懂的示意标识；来源与重拍要求留在素材 JSON 与维护文档里。
+  const sceneLine =
+    product.description && product.description !== product.subtitle ? product.description : "";
   const rows = specRows(product);
   const stockNote = sku
     ? sku.stock <= 10
       ? `仅剩 ${number(sku.stock)} 件`
       : `库存充足（${number(sku.stock)} 件）`
-    : "暂时售罄";
+    : soldOut
+      ? "暂时售罄"
+      : "选择规格后查看库存";
+  const noticeIsWarning = needsQuantityConfirm || selectionBlocked;
 
   function chooseSku(option: Sku) {
+    if (action.busy) return;
+    // 重复点击同一颜色保留当前有效数量，只清掉过期提示；切换颜色才回到 1 件。
+    if (sku?.id !== option.id) setQuantity(1);
     setSkuId(option.id);
-    setQuantity(1);
+    setSelectionBlocked(false);
     setRestoreNotice("");
-    setNeedsConfirm(false);
+    setNeedsQuantityConfirm(false);
     setGuideNotice("");
+    action.clear();
+  }
+
+  function changeQuantity(value: number) {
+    setQuantity(value);
+    setRestoreNotice("");
+    setNeedsQuantityConfirm(false);
+    setGuideNotice("");
+    action.clear();
+  }
+
+  function confirmQuantity() {
+    setNeedsQuantityConfirm(false);
+    setRestoreNotice("");
     action.clear();
   }
 
   /** 不直接购买：提示并把焦点送回规格区，等顾客确认规格与数量。 */
   function guideToSpecs() {
-    setGuideNotice(
-      sku ? "请先确认规格与数量。" : "暂时没有可购买的规格，请先确认规格与数量。",
-    );
+    setGuideNotice(sku ? "请先确认数量。" : soldOut ? "该商品暂时售罄。" : "请先选择可购买的规格。");
     const node = specsRef.current;
     if (!node) return;
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
@@ -417,12 +396,22 @@ function ProductView({ product }: { product: ProductDetail }) {
   }
 
   function buy(immediate: boolean) {
-    // 规格缺失，或恢复后需要重新确认（售罄 / 失效 / 数量被下调）时，先引导确认。
-    if (!sku || needsConfirm) {
+    if (!sku) {
+      if (!soldOut) guideToSpecs();
+      return;
+    }
+    // 输入框可能尚未失焦（尤其触屏）：先提交最终值，再按这个值展示与提交。
+    const committed = quantityControl.current?.commit();
+    if (needsQuantityConfirm && committed === undefined) {
       guideToSpecs();
       return;
     }
-    const targetQuantity = Math.max(1, Math.min(quantity, sku.stock, 999));
+    const targetQuantity = clampQuantity(committed ?? quantity, sku.stock);
+    if (committed !== undefined) {
+      setQuantity(targetQuantity);
+      setNeedsQuantityConfirm(false);
+      setRestoreNotice("");
+    }
     if (immediate) {
       // 每次明确点击「立即购买」都开启一次新的购买尝试，即使 SKU 与件数完全相同。
       const submission = newSubmissionKey();
@@ -448,13 +437,16 @@ function ProductView({ product }: { product: ProductDetail }) {
       navigate("/login" + query({ redirect }));
       return;
     }
+    setGuideNotice("");
     setRestoreNotice("");
-    setNeedsConfirm(false);
+    setNeedsQuantityConfirm(false);
+    const generation = sessionGeneration;
     void action.run(async () => {
       await api<{ id: number }>("/cart/items", {
         method: "POST",
         json: { skuId: sku.id, quantity: targetQuantity },
       });
+      if (!isSessionCurrent(generation)) return;
       await refreshCart();
     }, "已加入购物袋。");
   }
@@ -508,9 +500,13 @@ function ProductView({ product }: { product: ProductDetail }) {
 
           <div className="dtl-price-block">
             <div className="dtl-price-row">
-              {priceSku && <strong className="lm-price dtl-price">{money(priceSku.priceCents)}</strong>}
-              {priceSku?.originalPriceCents != null && priceSku.originalPriceCents > priceSku.priceCents && (
-                <del className="dtl-was">{money(priceSku.originalPriceCents)}</del>
+              {sku ? (
+                <strong className="lm-price dtl-price">{money(sku.priceCents)}</strong>
+              ) : priceLabel ? (
+                <strong className="lm-price dtl-price">{priceLabel}</strong>
+              ) : null}
+              {sku?.originalPriceCents != null && sku.originalPriceCents > sku.priceCents && (
+                <del className="dtl-was">{money(sku.originalPriceCents)}</del>
               )}
             </div>
             <div className="dtl-meta">
@@ -527,10 +523,23 @@ function ProductView({ product }: { product: ProductDetail }) {
           </div>
 
           {restoreNotice && (
-            <p className="dtl-restore" role="status">
-              <Check size={15} aria-hidden="true" />
+            <div
+              className={noticeIsWarning ? "dtl-restore is-warning" : "dtl-restore"}
+              data-tone={noticeIsWarning ? "warning" : "info"}
+              role="status"
+            >
+              {noticeIsWarning ? (
+                <TriangleAlert size={15} aria-hidden="true" />
+              ) : (
+                <Check size={15} aria-hidden="true" />
+              )}
               <span>{restoreNotice}</span>
-            </p>
+              {needsQuantityConfirm && sku && (
+                <button type="button" className="lm-btn compact lm-confirm-qty" onClick={confirmQuantity}>
+                  确认数量 {shownQuantity} 件
+                </button>
+              )}
+            </div>
           )}
 
           {coupons.length > 0 && (
@@ -635,10 +644,11 @@ function ProductView({ product }: { product: ProductDetail }) {
             <div className="dtl-qty-main">
               <Quantity
                 key={sku?.id}
-                value={quantity}
+                value={shownQuantity}
                 max={sku?.stock ?? 0}
-                onChange={setQuantity}
+                onChange={changeQuantity}
                 disabled={!sku || action.busy}
+                controlRef={quantityControl}
               />
               <span role="status" className={sku && sku.stock > 10 ? "dtl-stock" : "dtl-stock is-low"}>
                 {stockNote}
@@ -646,7 +656,7 @@ function ProductView({ product }: { product: ProductDetail }) {
             </div>
             {sku && (
               <span className="dtl-subtotal">
-                合计 <strong className="lm-price">{money(sku.priceCents * quantity)}</strong>
+                合计 <strong className="lm-price">{money(sku.priceCents * shownQuantity)}</strong>
               </span>
             )}
           </div>
@@ -656,19 +666,25 @@ function ProductView({ product }: { product: ProductDetail }) {
               <button
                 type="button"
                 className="lm-btn primary dtl-buy-now"
-                disabled={loading || action.busy}
+                disabled={loading || action.busy || soldOut}
                 onClick={() => buy(true)}
               >
                 立即购买
               </button>
-              <button
-                type="button"
-                className="lm-btn dtl-add-cart"
-                disabled={loading || action.busy}
-                onClick={() => buy(false)}
-              >
-                <ShoppingBag size={17} aria-hidden="true" /> 加入购物袋
-              </button>
+              {action.notice ? (
+                <Link className="lm-btn dtl-cart-link" to="/cart">
+                  查看购物袋
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  className="lm-btn dtl-add-cart"
+                  disabled={loading || action.busy || soldOut}
+                  onClick={() => buy(false)}
+                >
+                  <ShoppingBag size={17} aria-hidden="true" /> 加入购物袋
+                </button>
+              )}
             </div>
             <FavoriteButton id={product.id} labeled />
           </div>
@@ -709,7 +725,10 @@ function ProductView({ product }: { product: ProductDetail }) {
             </figure>
             <div className="dtl-scene-copy">
               {sceneLine && <p className="dtl-scene-line">{sceneLine}</p>}
-              <p className="dtl-scene-source">{scene.source}</p>
+              <p className="dtl-scene-source">
+                AI 场景示意图{sku ? `；当前选择：${sku.specSummary}` : ""}。
+                实际款式、颜色与细节以收到的商品为准。
+              </p>
             </div>
           </div>
         </section>
@@ -745,23 +764,29 @@ function ProductView({ product }: { product: ProductDetail }) {
             <span>
               合计{sku && <small>{sku.specSummary}</small>}
             </span>
-            <strong className="lm-price">{sku ? money(sku.priceCents * quantity) : "—"}</strong>
+            <strong className="lm-price">{sku ? money(sku.priceCents * shownQuantity) : "—"}</strong>
           </div>
           <div className="dtl-buybar-actions">
-            <button
-              type="button"
-              className="lm-btn dtl-buybar-add"
-              aria-label="加入购物袋"
-              disabled={loading || action.busy}
-              onClick={() => buy(false)}
-            >
-              <ShoppingBag size={17} aria-hidden="true" />
-              <span>购物袋</span>
-            </button>
+            {action.notice ? (
+              <Link className="lm-btn dtl-buybar-add" to="/cart">
+                查看购物袋
+              </Link>
+            ) : (
+              <button
+                type="button"
+                className="lm-btn dtl-buybar-add"
+                aria-label="加入购物袋"
+                disabled={loading || action.busy || soldOut}
+                onClick={() => buy(false)}
+              >
+                <ShoppingBag size={17} aria-hidden="true" />
+                <span>购物袋</span>
+              </button>
+            )}
             <button
               type="button"
               className="lm-btn primary dtl-buybar-buy"
-              disabled={loading || action.busy}
+              disabled={loading || action.busy || soldOut}
               onClick={() => buy(true)}
             >
               立即购买

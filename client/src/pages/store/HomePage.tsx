@@ -21,12 +21,12 @@ const sorts = [
   ["price_asc", "价格从低到高"],
 ];
 
-function Goods({ item, open }: { item: ProductSummary; open: () => void }) {
+function Goods({ item, open }: { item: ProductSummary; open: (trigger: HTMLElement) => void }) {
   return (
     <article className="home-item">
       <div className="home-stage">
-        <button type="button" className="home-preview" onClick={open}
-          aria-label={`快速选购${item.title}`} aria-haspopup="dialog">
+        <button type="button" className="home-preview" onClick={(event) => open(event.currentTarget)}
+          aria-label={`快速选购${item.title}`} aria-haspopup="dialog" data-pick-id={item.id} data-pick-entry="shelf-photo">
           <ProductPhoto product={item} />
         </button>
         {item.totalStock <= 0 && <span className="lm-card-stock">暂时售罄</span>}
@@ -37,7 +37,8 @@ function Goods({ item, open }: { item: ProductSummary; open: () => void }) {
         <strong className="lm-price">{money(item.minPriceCents).replace(/\.00$/, "")}
           {item.maxPriceCents > item.minPriceCents && <small> 起</small>}
         </strong>
-        <button type="button" onClick={open} disabled={item.totalStock <= 0} data-pick-id={item.id}
+        <button type="button" onClick={(event) => open(event.currentTarget)} disabled={item.totalStock <= 0}
+          data-pick-id={item.id} data-pick-entry="shelf-add"
           aria-label={`选择${item.title}的规格`} aria-haspopup="dialog">
           <Plus size={19} strokeWidth={1.5} />
         </button>
@@ -84,7 +85,7 @@ export function HomePage() {
   const [sort, setSort] = useState("featured");
   const [batch, setBatch] = useState(0);
   const catalog = useResource<Page<ProductSummary>>("/catalog/products?pageSize=100");
-  const { pick, open, close, clearParams } = useQuickPick(Boolean(catalog.data));
+  const { pick, open, close, commit } = useQuickPick(Boolean(catalog.data));
   const sorted = useResource<Page<ProductSummary>>(
     sort === "featured" ? null : `/catalog/products?pageSize=8&sort=${sort}`,
   );
@@ -110,7 +111,7 @@ export function HomePage() {
                 {sorts.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </label>
-            <Link to={sort === "featured" ? "/products" : `/products?sort=${sort}`}>
+            <Link to={sort === "featured" ? "/products" : `/products?sort=${sort}`} data-pick-fallback>
               查看全部 <ArrowRight size={17} strokeWidth={1.6} />
             </Link>
           </div>
@@ -118,10 +119,10 @@ export function HomePage() {
         <ResourceState {...shelf} retry={shelf.reload} />
         {shelf.data && !list.length && <Empty title="暂无在售商品" />}
         <div className="home-grid" aria-live="polite" aria-busy={shelf.loading}>
-          {list.slice(start, start + 4).map((item) => <Goods key={item.id} item={item} open={() => open(item.id)} />)}
+          {list.slice(start, start + 4).map((item) => <Goods key={item.id} item={item} open={(trigger) => open(item.id, trigger)} />)}
         </div>
         {list.length > 4 && (
-          <button type="button" className="home-more" onClick={() => setBatch(start === 0 ? 1 : 0)}>
+          <button type="button" className="home-more" data-pick-fallback onClick={() => setBatch(start === 0 ? 1 : 0)}>
             <RefreshCw size={15} strokeWidth={1.5} /> 换一组
           </button>
         )}
@@ -136,7 +137,7 @@ export function HomePage() {
           <span><strong>会员折扣</strong><span>累计实付满 ¥500 享 98 折，</span><span>满 ¥2,000 享 95 折</span></span>
         </div>
       </div>
-      {pick && <QuickShop key={pick.id} pick={pick} onClose={close} onCommitted={clearParams} />}
+      {pick && <QuickShop key={pick.id} pick={pick} onClose={close} onCommitted={commit} />}
     </>
   );
 }

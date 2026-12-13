@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import { useEffect, useImperativeHandle, useRef, useState } from "react";
+import type { ReactNode, Ref } from "react";
 import { ChevronLeft, ChevronRight, ImageOff, Minus, Plus, Star, X } from "lucide-react";
 import { money, number } from "../../lib/format";
 import type { Coupon } from "./types";
@@ -235,36 +235,64 @@ export function Rating({ value }: { value: number }) {
   );
 }
 
+export interface QuantityControl {
+  /** 提交尚未失焦的输入值，返回实际生效的数量；没有待提交内容时返回 undefined。 */
+  commit: () => number | undefined;
+}
+
 export function Quantity({
   value,
   max,
   onChange,
   disabled,
   label = "数量",
+  controlRef,
 }: {
   value: number;
   max: number;
   onChange: (value: number) => void;
   disabled?: boolean;
   label?: string;
+  controlRef?: Ref<QuantityControl>;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const draftRef = useRef<string | null>(null);
   const limit = Math.max(1, Math.min(999, max));
-  function commit() {
-    if (draft === null) return;
-    const parsed = Number(draft);
-    setDraft(null);
-    if (!draft.trim() || !Number.isInteger(parsed)) return;
-    const next = Math.min(Math.max(1, parsed), limit);
-    if (next !== value) onChange(next);
+
+  function updateDraft(next: string | null) {
+    draftRef.current = next;
+    setDraft(next);
   }
+
+  function commit(): number | undefined {
+    if (disabled) {
+      updateDraft(null);
+      return undefined;
+    }
+    const raw = draftRef.current;
+    if (raw === null) return undefined;
+    updateDraft(null);
+    if (!raw.trim() || !Number.isInteger(Number(raw))) return undefined;
+    const next = Math.min(Math.max(1, Number(raw)), limit);
+    if (next !== value) onChange(next);
+    return next;
+  }
+
+  useImperativeHandle(controlRef, () => ({ commit }));
+
+  function step(delta: number) {
+    const committed = commit();
+    const base = committed ?? value;
+    onChange(Math.min(Math.max(1, base + delta), limit));
+  }
+
   return (
     <div className="lm-qty">
       <button
         type="button"
         disabled={disabled || value <= 1}
         aria-label={`减少${label}`}
-        onClick={() => onChange(Math.min(value - 1, limit))}
+        onClick={() => step(-1)}
       >
         <Minus size={15} />
       </button>
@@ -274,7 +302,7 @@ export function Quantity({
         inputMode="numeric"
         value={draft ?? value}
         disabled={disabled}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => updateDraft(event.target.value)}
         onBlur={commit}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
@@ -287,7 +315,7 @@ export function Quantity({
         type="button"
         disabled={disabled || value >= limit}
         aria-label={`增加${label}`}
-        onClick={() => onChange(value + 1)}
+        onClick={() => step(1)}
       >
         <Plus size={15} />
       </button>

@@ -42,7 +42,7 @@ export function ProductCard({
 }: {
   product: ProductSummary;
   eager?: boolean;
-  onQuickShop?: (id: number) => void;
+  onQuickShop?: (id: number, trigger: HTMLElement) => void;
   compact?: boolean;
 }) {
   const {
@@ -91,8 +91,9 @@ export function ProductCard({
               aria-label={`选择${title}的规格`}
               aria-haspopup="dialog"
               data-pick-id={id}
+              data-pick-entry="catalog"
               disabled={soldOut}
-              onClick={() => onQuickShop(id)}
+              onClick={(event) => onQuickShop(id, event.currentTarget)}
             >
               <Plus size={18} strokeWidth={1.5} aria-hidden="true" />
             </button>
@@ -121,7 +122,7 @@ export function ProductsGrid({
 }: {
   products: ProductSummary[];
   eager?: boolean;
-  onQuickShop?: (id: number) => void;
+  onQuickShop?: (id: number, trigger: HTMLElement) => void;
 }) {
   return (
     <div className="lm-grid">

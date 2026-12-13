@@ -52,7 +52,7 @@ function useStoryLink(story: Story) {
 
 export function Cover({ products, onPick }: {
   products: ProductSummary[];
-  onPick: (id: number) => void;
+  onPick: (id: number, trigger: HTMLElement) => void;
 }) {
   const [current, setCurrent] = useState(0);
   const story = stories[current];
@@ -92,10 +92,11 @@ export function Cover({ products, onPick }: {
               className="cover-pin"
               type="button"
               data-pick-id={item.id}
+              data-pick-entry="pin"
               style={{ "--x": x + "%", "--y": y + "%", "--mx": mx + "%", "--my": my + "%" } as CSSProperties}
               aria-label={`选购${item.title}，${money(item.minPriceCents)}${item.minPriceCents < item.maxPriceCents ? "起" : ""}`}
               aria-haspopup="dialog"
-              onClick={() => onPick(item.id)}
+              onClick={(event) => onPick(item.id, event.currentTarget)}
             >
               <span className="pin-caption">{item.title}　{money(item.minPriceCents).replace(/\.00$/, "")}
                 {item.minPriceCents < item.maxPriceCents && " 起"}

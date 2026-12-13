@@ -1081,8 +1081,9 @@
 
 .dtl-restore {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: 8px;
+  gap: 8px 12px;
   margin-top: 14px;
   padding: 10px 12px;
   border-radius: var(--lm-radius-sm);
@@ -1092,10 +1093,23 @@
   line-height: 1.65;
 }
 
+.dtl-restore.is-warning {
+  background: var(--lm-warning-soft);
+}
+
 .dtl-restore svg {
   flex: none;
   margin-top: 2px;
   color: var(--lm-brand);
+}
+
+.dtl-restore.is-warning svg {
+  color: var(--lm-warning);
+}
+
+.dtl-restore .lm-confirm-qty {
+  flex: none;
+  margin-left: auto;
 }
 
 .dtl-specs {
@@ -1828,7 +1842,6 @@
   .cat-results .lm-card-body h3 {
     font-size: 14px;
     line-height: 1.5;
-    min-height: 3em;
   }
 
   .cat-results .lm-card-sub {

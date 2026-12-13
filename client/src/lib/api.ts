@@ -19,7 +19,13 @@ export class ApiError extends Error {
 }
 
 export function message(error: unknown): string {
-  return error instanceof Error ? error.message : "请求失败，请稍后再试。";
+  if (error instanceof Error) {
+    // 浏览器网络错误是英文的，换成顾客能理解、能采取行动的说明。
+    return /failed to fetch|networkerror|load failed|fetch failed/i.test(error.message)
+      ? "网络连接中断，请检查网络后重试。"
+      : error.message;
+  }
+  return "请求失败，请稍后再试。";
 }
 
 function randomToken(): string {
