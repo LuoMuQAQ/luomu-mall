@@ -48,12 +48,25 @@ export const newSubmissionKey = randomToken;
  */
 export const newAttemptId = randomToken;
 
+/**
+ * 登录会话代次。旧会话（退出、切换账户或重新登录后）晚到的 401 不得把当前账户踢下线，
+ * 所以派发全局登录失效事件之前要比对发起请求时的代次。后台没有代次的概念，
+ * 未绑定时读到的始终是 0，行为与改造前一致。
+ */
+let sessionEpochReader: () => number = () => 0;
+
+/** 由 `StoreProvider` 绑定当前登录会话代次；只读，不参与任何业务判断。 */
+export function bindApiSession(reader: () => number) {
+  sessionEpochReader = reader;
+}
+
 export async function api<T>(path: string, options: RequestInit & { json?: unknown; manualAuth?: boolean } = {}): Promise<T> {
   const { json, manualAuth, ...init } = options;
   const headers = json === undefined ? init.headers : new Headers(init.headers);
   if (headers instanceof Headers && json !== undefined) {
     headers.set("Content-Type", "application/json");
   }
+  const epoch = sessionEpochReader();
   const response = await fetch("/api" + path, {
     ...init,
     headers,
@@ -61,7 +74,9 @@ export async function api<T>(path: string, options: RequestInit & { json?: unkno
   });
   if (!response.ok) {
     const payload: { error?: string; code?: string } = await response.json().catch(() => ({}));
-    if (response.status === 401 && !manualAuth && !init.signal?.aborted) {
+    // 发起请求的会话已经结束：这次 401 属于旧会话，只影响它自己的响应。
+    const stale = sessionEpochReader() !== epoch;
+    if (response.status === 401 && !manualAuth && !init.signal?.aborted && !stale) {
       if (path.startsWith("/admin/")) {
         window.dispatchEvent(new Event("luomu:admin-signout"));
       } else if (
@@ -194,26 +209,49 @@ export function useResource<T>(path: string | null, options?: ResourceOptions): 
   };
 }
 
+/**
+ * 一次界面操作的结果。回调返回 `false` 表示这次操作应当被忽略
+ * （过期会话、请求已中止、组件已卸载或已不是当前商品），既不算成功也不算失败。
+ */
+export type ActionOutcome =
+  | { status: "done" }
+  | { status: "ignored" }
+  | { status: "failed"; message: string };
+
 export function useAction() {
   const running = useRef(false);
+  const mounted = useRef(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  async function run(action: () => Promise<void>, success = "") {
-    if (running.current) return;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  async function run(action: () => Promise<boolean | void>, success = ""): Promise<ActionOutcome> {
+    if (running.current) return { status: "ignored" };
     running.current = true;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      await action();
-      setNotice(success);
+      const result = await action();
+      // 回调中途提前返回时不得被外层当成成功：过期会话的成功响应既不写提示，
+      // 也不刷新角标、不清理地址，更不让新请求沿用这次操作的忙碌状态。
+      if (result === false) return { status: "ignored" };
+      if (mounted.current) setNotice(success);
+      return { status: "done" };
     } catch (reason) {
-      setError(message(reason));
+      const text = message(reason);
+      if (mounted.current) setError(text);
+      return { status: "failed", message: text };
     } finally {
       running.current = false;
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }
 

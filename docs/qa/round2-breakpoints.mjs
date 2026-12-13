@@ -61,7 +61,8 @@ const routes = [
   ["目录·分类", "/products?categoryId=2"],
   ["详情·台灯", "/products/6"],
   ["详情·白釉杯", "/products/11"],
-  ["详情·非场景商品", "/products/7"],
+  ["详情·无场景商品", "/products/5"],
+  ["详情·场景待补拍", "/products/7"],
   ["登录", "/login"],
   ["注册", "/register"],
   ["未找到", "/nope"],
@@ -386,6 +387,56 @@ try {
             path: join(outDir, `${width}-cart-bar.png`),
             animations: "disabled",
           });
+          if (width === 320 || width === 390) {
+            const qtyInput = customerPage.locator(".bag-item:last-of-type .lm-qty input").first();
+            if (await qtyInput.count()) {
+              const origQty = await qtyInput.inputValue();
+              await qtyInput.fill("1.5");
+              await qtyInput.blur();
+              await wait(180);
+              await customerPage.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+              await wait(200);
+              const errProbe = await customerPage.evaluate(() => {
+                const del = document.querySelector(".bag-item:last-of-type .bag-del");
+                const bar = document.querySelector(".bag-bar");
+                const errNote = document.querySelector(".bag-bar-note.is-error");
+                const submit = document.querySelector(".bag-bar-submit");
+                const delRect = del?.getBoundingClientRect();
+                const barRect = bar?.getBoundingClientRect();
+                return {
+                  docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+                  hasBarErrorNote: Boolean(errNote && errNote.getBoundingClientRect().height > 0),
+                  submitDisabled: Boolean(submit?.disabled),
+                  bottom: Math.round(delRect?.bottom ?? 0),
+                  barTop: Math.round(barRect?.top ?? 0),
+                  covered: Boolean(delRect && barRect && delRect.bottom > barRect.top + 1),
+                };
+              });
+              const ok =
+                errProbe.docOverflow <= 1 &&
+                errProbe.hasBarErrorNote &&
+                errProbe.submitDisabled &&
+                !errProbe.covered;
+              fixedRows.push({
+                kind: "购物袋数量异常栏",
+                width,
+                ...errProbe,
+                status: ok ? "通过" : "失败",
+              });
+              if (!ok) {
+                fixedAnomalies.push(
+                  `${width}px 购物袋数量异常栏：overflow=${errProbe.docOverflow}, covered=${errProbe.covered}, note=${errProbe.hasBarErrorNote}`,
+                );
+              }
+              await customerPage.screenshot({
+                path: join(outDir, `${width}-cart-bar-error.png`),
+                animations: "disabled",
+              });
+              await qtyInput.fill(origQty || "1");
+              await qtyInput.blur();
+              await wait(260);
+            }
+          }
         }
 
         // 结算：真实进入时测地址、费用展开、备注聚焦和提交按钮。

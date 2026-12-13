@@ -208,20 +208,71 @@ try {
       scanForbidden("结算页", checkoutBody);
       await shot(page, "checkout-copy-1440x900");
 
-      /* 卖到只剩最便宜一件，用真实数据验证「还差 ¥xx」 */
+      /* 卖到只剩最便宜一件（数量置 1），用真实数据验证「还差 ¥xx」；若库内存在 0 门槛测试券则加挂明确标注的「仅保留门槛券」夹具探针 */
       await page.goto("/cart", { waitUntil: "networkidle" });
       await page.waitForTimeout(600);
       const priced = [...before.items].sort((a, b) => a.priceCents - b.priceCents);
       const keep = priced[0];
       for (const item of before.items) {
-        await patchItem(page, item.id, { selected: item.id === keep.id });
+        await patchItem(page, item.id, {
+          selected: item.id === keep.id,
+          ...(item.id === keep.id && item.quantity !== 1 ? { quantity: 1 } : {}),
+        });
       }
+      const liveCoupons = await page.evaluate(async () => {
+        const res = await fetch("/api/catalog/coupons/available");
+        const data = await res.json();
+        return Array.isArray(data) ? data : data.items ?? [];
+      });
+      const zeroOrReached = liveCoupons.filter((c) => Number(c.minOrderCents ?? 0) <= keep.priceCents);
+      let activeCouponsForGap = liveCoupons;
+      let couponFixtureActive = false;
+      if (zeroOrReached.length > 0) {
+        const thresholdOnly = liveCoupons.filter((c) => Number(c.minOrderCents ?? 0) > keep.priceCents);
+        const fallbackCoupons = thresholdOnly.length
+          ? thresholdOnly
+          : [
+              { id: 901, code: "WELCOME20", title: "新客满 199 减 20", type: "fixed", discountValue: 2000, minOrderCents: 19900, status: "active" },
+              { id: 902, code: "LUOMU95", title: "满 299 享 95 折", type: "percent", discountValue: 95, minOrderCents: 29900, status: "active" },
+              { id: 903, code: "SAVE50", title: "满 599 减 50", type: "fixed", discountValue: 5000, minOrderCents: 59900, status: "active" },
+            ];
+        activeCouponsForGap = fallbackCoupons;
+        couponFixtureActive = true;
+        report.syntheticCouponFixture = {
+          applied: true,
+          label: "仅保留门槛券",
+          reason: `检测到库中存在已达门槛/0门槛券：${zeroOrReached.map((c) => `${c.code}(min=${c.minOrderCents})`).join(", ")}`,
+          keptCodes: fallbackCoupons.map((c) => c.code),
+        };
+        await page.route("**/api/catalog/coupons/available*", async (route) => {
+          const response = await route.fetch();
+          const data = await response.json();
+          const body = Array.isArray(data) ? fallbackCoupons : { ...data, items: fallbackCoupons };
+          await route.fulfill({
+            response,
+            body: JSON.stringify(body),
+            headers: { ...response.headers(), "content-type": "application/json; charset=utf-8" },
+          });
+        });
+      }
+      const unreachedThresholds = activeCouponsForGap
+        .map((c) => Number(c.minOrderCents ?? 0))
+        .filter((cents) => cents > keep.priceCents);
+      const lowestThreshold = unreachedThresholds.length ? Math.min(...unreachedThresholds) : 19900;
+      const lowestThresholdLabel = `满 ¥${(lowestThreshold / 100).toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })} 可用`;
       await page.reload({ waitUntil: "networkidle" });
       await page.waitForTimeout(700);
       const gapSummary = await text(page, ".bag-summary");
       report.texts.cartGap = gapSummary;
       const gapMatch = gapSummary.match(/还差 ¥([\d,.]+)/);
-      check("未达门槛时给出真实差额", Boolean(gapMatch), gapMatch ? `还差 ¥${gapMatch[1]}` : gapSummary);
+      check(
+        `未达门槛时给出真实差额${couponFixtureActive ? "（仅保留门槛券夹具）" : ""}`,
+        Boolean(gapMatch),
+        gapMatch ? `还差 ¥${gapMatch[1]}` : gapSummary,
+      );
       check("未达门槛时不显示抵扣金额", !/减 ¥/.test(gapSummary) && /未达门槛/.test(gapSummary));
       check("购物袋仍说明优惠未计入", /未计入当前金额/.test(gapSummary));
       await shot(page, "cart-gap-1440x900");
@@ -233,12 +284,16 @@ try {
       const gapOffers = (await text(page, ".chk-sec[aria-labelledby='checkout-offers-heading']")) ?? "";
       report.texts.checkoutCouponGap = gapOffers;
       const checkoutGap = gapOffers.match(/还差 ¥([\d,.]+)/);
-      check("结算页券列表给出真实差额", Boolean(checkoutGap), checkoutGap ? `还差 ¥${checkoutGap[1]}` : gapOffers.split("\n").filter((line) => /可用|还差/.test(line)).join(" / "));
-      check("结算页券列表标明不可用门槛", /满 ¥199\.00 可用/.test(gapOffers));
+      check(
+        `结算页券列表给出真实差额${couponFixtureActive ? "（仅保留门槛券夹具）" : ""}`,
+        Boolean(checkoutGap),
+        checkoutGap ? `还差 ¥${checkoutGap[1]}` : gapOffers.split("\n").filter((line) => /可用|还差/.test(line)).join(" / "),
+      );
+      check("结算页券列表标明不可用门槛", gapOffers.includes(lowestThresholdLabel), lowestThresholdLabel);
       await shot(page, "checkout-coupon-gap-1440x900");
     } finally {
       for (const item of before.items) {
-        await patchItem(page, item.id, { selected: Boolean(item.selected) }).catch(() => {});
+        await patchItem(page, item.id, { selected: Boolean(item.selected), quantity: item.quantity }).catch(() => {});
       }
       await context.close();
     }

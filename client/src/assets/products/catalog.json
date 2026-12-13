@@ -1,0 +1,243 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-13",
+  "owner": "落木商品视觉（第六轮）",
+  "rules": [
+    "只有 spuCode 命中 LM-SPU-XX 且封面仍是该编码的默认图 /images/products/spu-XX.svg 时，本清单才会被采用；商家换过主图或编码不合规则时退回真实封面。",
+    "colorVerified=false 的配色只能以「AI 配色示意」或「通用示意图」的形式出现，不得描述为实拍。",
+    "colors 为 null 表示这张图不对应任何可选规格，界面必须说明「该颜色暂无实拍」，不得根据标题、数组位置或颜色名推测对应关系。",
+    "missingFrames 里的画面尚未制作，页面不渲染占位图，也不允许用同源放大、镜像或换背景补位。",
+    "斜杠开头的路径相对仓库根目录；不得写入本机绝对路径、凭据或生成工具日志。"
+  ],
+  "products": [
+    {
+      "spuCode": "LM-SPU-06",
+      "name": "晨光调光台灯",
+      "shopColors": ["岩灰", "米白", "墨黑"],
+      "dataNote": "种子数据按「岩灰 / 米白 / 墨黑」批量套用三色规格（SKU 后缀 A/B/C，加价 0/500/800 分），商品页只照实列出，不据此推断真实配色。",
+      "frames": [
+        {
+          "id": "lm-spu-06-hero",
+          "role": "hero",
+          "srcKey": "products/lm-spu-06-hero.webp",
+          "origin": "ai-sample",
+          "size": [627, 627],
+          "colors": ["米白"],
+          "depicts": "奶油白 / 浅米色灯体",
+          "colorVerified": false,
+          "source": "client/src/assets/home/daily.webp",
+          "crop": { "left": 627, "top": 627, "right": 1254, "bottom": 1254 },
+          "framing": "方图，正面三分之四视角；半球灯罩、细直灯杆、圆底座比例完整，暖灰背景与接触阴影保留。",
+          "alt": "晨光调光台灯商品图：半球形灯罩、细直灯杆与圆底座，暖灰背景",
+          "pending": ["灯罩与灯座的实际颜色（色卡）", "灯罩材质与表面处理", "底座开关的形式与位置"]
+        },
+        {
+          "id": "lm-spu-06-gray",
+          "role": "hero",
+          "srcKey": "products/lm-spu-06-gray.webp",
+          "origin": "ai-sample",
+          "size": [1254, 1254],
+          "colors": ["岩灰"],
+          "depicts": "岩灰灯体",
+          "colorVerified": false,
+          "source": "client/src/assets/products/lm-spu-06-hero.webp（参照米白款构图生成的 AI 配色示意）",
+          "framing": "暖灰背景，正面半球形灯罩、细直灯杆与圆底座完整入镜。",
+          "alt": "晨光调光台灯岩灰配色示意，半球形灯罩和圆底座",
+          "pending": ["请商家核实色卡与涂装，补充同机位实拍"]
+        },
+        {
+          "id": "lm-spu-06-black",
+          "role": "hero",
+          "srcKey": "products/lm-spu-06-black.webp",
+          "origin": "ai-sample",
+          "size": [1254, 1254],
+          "colors": ["墨黑"],
+          "depicts": "墨黑灯体",
+          "colorVerified": false,
+          "source": "client/src/assets/products/lm-spu-06-hero.webp（参照米白款构图生成的 AI 配色示意）",
+          "framing": "暖灰背景，正面半球形灯罩、细直灯杆与圆底座完整入镜。",
+          "alt": "晨光调光台灯墨黑配色示意，半球形灯罩和圆底座",
+          "pending": ["请商家核实色卡与涂装，补充同机位实拍"]
+        },
+        {
+          "id": "lm-spu-06-detail",
+          "role": "detail",
+          "srcKey": "products/lm-spu-06-detail.webp",
+          "origin": "ai-sample",
+          "size": [1248, 832],
+          "colors": null,
+          "depicts": "奶油白灯体（与主图同款）",
+          "colorVerified": false,
+          "source": "client/src/assets/products/lm-spu-06-hero.webp（参照主图于第五轮独立生成 3:2 仰视近摄）",
+          "framing": "从灯罩下沿略偏侧的角度仰视，展示半球形灯罩下沿、内侧暖白涂装、细直灯杆及其垂直衔接；无虚构开关、铰链、旋钮、灯泡、接口或电线。",
+          "alt": "晨光调光台灯局部近摄：半球形灯罩下沿与细直灯杆的衔接处，罩面留有窗光高光",
+          "caption": "灯罩下沿与灯杆的垂直衔接，罩面保留自然窗光高光与内侧阴影。",
+          "pending": ["需要一张商家实拍近摄：核实灯罩边缘工艺、内侧涂装与实际开关位置"]
+        },
+        {
+          "id": "lm-spu-06-scene",
+          "role": "scene",
+          "srcKey": "detail/lamp-desk.webp",
+          "origin": "ai-sample",
+          "size": [700, 700],
+          "colors": null,
+          "depicts": "奶油白灯体（与主图同款）",
+          "colorVerified": false,
+          "source": "client/src/assets/home/desk.webp",
+          "crop": { "left": 860, "top": 40, "right": 1560, "bottom": 740 },
+          "framing": "清晨书桌：灯罩、灯杆、底座完整，书本与键盘提供相对尺度，墙面留树影。",
+          "alt": "清晨书桌上的晨光调光台灯，旁边是书本与键盘，墙面留着树影",
+          "place": "清晨书桌",
+          "sceneLine": "书摊开，灯放在手边。",
+          "reuse": "第二轮已核对并入库的详情场景裁切，第四轮直接复用，未重新出图。",
+          "pending": ["书桌场景看不到底座开关，不能据场景推断开关结构", "需要一张真实场景照替换 AI 样图"]
+        }
+      ],
+      "missingFrames": [
+        {
+          "role": "detail",
+          "purpose": "开灯后的桌面光斑与调光方式",
+          "why": "没有可靠的调光结构依据，编造开关或档位会误导购买",
+          "next": "请商家提供调光方式与档位后再拍"
+        }
+      ],
+      "pendingChecks": [
+        "三色的真实色号与色卡对照",
+        "光源类型、功率、色温与照度（页面不得宣称护眼或无频闪）",
+        "线长、接口位置与供电方式",
+        "外形尺寸（灯罩直径、总高、底座直径）"
+      ]
+    },
+    {
+      "spuCode": "LM-SPU-11",
+      "name": "白釉手冲咖啡杯",
+      "shopColors": ["岩灰", "米白", "墨黑"],
+      "dataNote": "商品本身是白釉款，种子数据仍套用了三色规格；页面照实列出规格，但只有白釉一张样图，三色都不宣称有实拍。",
+      "frames": [
+        {
+          "id": "lm-spu-11-hero",
+          "role": "hero",
+          "srcKey": "products/lm-spu-11-hero.webp",
+          "origin": "ai-sample",
+          "size": [627, 627],
+          "colors": null,
+          "depicts": "白釉杯身 + 细栗色杯口",
+          "colorVerified": false,
+          "source": "client/src/assets/home/daily.webp",
+          "crop": { "left": 0, "top": 0, "right": 627, "bottom": 627 },
+          "framing": "方图，暖白圆柱杯身、下沿柔和收圆、一圈细栗色杯口、单只圆环把手朝右，空杯无杯碟。",
+          "alt": "白釉手冲咖啡杯商品图：暖白圆柱杯身、细栗色杯口与右侧圆环把手",
+          "pending": ["釉色与杯口线条的实际颜色", "杯口直径与容量"]
+        },
+        {
+          "id": "lm-spu-11-detail",
+          "role": "detail",
+          "srcKey": "products/lm-spu-11-macro.webp",
+          "origin": "ai-sample",
+          "size": [1536, 1024],
+          "colors": null,
+          "depicts": "白釉杯口与杯把",
+          "colorVerified": false,
+          "source": "client/src/assets/products/lm-spu-11-hero.webp（参照杯型独立生成的 AI 近摄）",
+          "framing": "略俯拍杯沿、内壁与杯把连接处，保留一段把手与杯身的整体关系；杯口细线宽度与主图一致，釉面高光不过曝。",
+          "alt": "白釉杯局部：杯沿细栗色线条、内壁与杯把连接处",
+          "caption": "杯沿一圈细线，内壁与杯把连接处的釉面连续。",
+          "pending": ["需要一张真实近摄：杯沿与杯把连接处"]
+        },
+        {
+          "id": "lm-spu-11-scene",
+          "role": "scene",
+          "srcKey": "detail/cup-breakfast.webp",
+          "origin": "ai-sample",
+          "size": [900, 540],
+          "colors": null,
+          "depicts": "白釉杯（已盛咖啡，杯口线条在场景中较细）",
+          "colorVerified": false,
+          "source": "client/src/assets/home/stories.webp",
+          "framing": "早餐桌面：咖啡、面包、鲜橙与浅色桌布，杯是第一视觉落点，把手与杯口完整。",
+          "alt": "早餐餐桌上的白釉咖啡杯，亚麻桌布上摆着面包与鲜橙",
+          "place": "早餐餐桌",
+          "sceneLine": "把早餐搬到窗边。",
+          "reuse": "第二轮已核对并入库的详情场景裁切，第四轮直接复用，未重新出图。",
+          "pending": ["场景里的杯盛着咖啡且杯口线条比主图细，只能作场景示意", "需要一张真实早餐场景照"]
+        }
+      ],
+      "missingFrames": [
+        {
+          "role": "hero",
+          "purpose": "装满咖啡的俯拍、杯底的正常图片",
+          "why": "现有素材只有空杯三分之四视角",
+          "next": "补拍俯拍与底面各一张"
+        }
+      ],
+      "pendingChecks": [
+        "容量（ml）与杯口直径",
+        "釉色与杯口线条的实际颜色",
+        "是否可洗碗机、微波炉，耐热温度",
+        "重量与杯把内径"
+      ]
+    },
+    {
+      "spuCode": "LM-SPU-07",
+      "name": "原木收纳托盘",
+      "shopColors": ["岩灰", "米白", "墨黑"],
+      "dataNote": "木质托盘被套用了岩灰 / 米白 / 墨黑三种颜色规格，明显与真实商品不符；本轮不做任何配色样图，页面按通用图 + 已选规格展示，并把该问题列入待商家核实项。",
+      "frames": [
+        {
+          "id": "lm-spu-07-hero",
+          "role": "hero",
+          "srcKey": "products/lm-spu-07-hero.webp",
+          "origin": "ai-sample",
+          "size": [627, 627],
+          "colors": null,
+          "depicts": "浅木色原木",
+          "colorVerified": false,
+          "source": "client/src/assets/home/daily.webp",
+          "crop": { "left": 0, "top": 627, "right": 627, "bottom": 1254 },
+          "framing": "轻俯视，长方形浅盘、连续圆角与低边，四角完整，木纹自然；不加把手、隔板、刻字或金属件。",
+          "alt": "原木收纳托盘商品图：长方形浅盘、连续圆角与低边",
+          "pending": ["木种与表面处理", "长宽高与承重"]
+        },
+        {
+          "id": "lm-spu-07-detail",
+          "role": "detail",
+          "srcKey": "products/lm-spu-07-detail.webp",
+          "origin": "ai-sample",
+          "size": [1248, 832],
+          "colors": null,
+          "depicts": "浅木色原木（与主图同款）",
+          "colorVerified": false,
+          "source": "client/src/assets/products/lm-spu-07-hero.webp（参照主图于第五轮独立生成 3:2 低角度近摄）",
+          "framing": "低斜侧近景，同时展示盘沿外侧木纹、顶缘厚度、内角连续圆弧过渡以及一段盘底，焦距落在前端转角；无额外把手、隔板或金属件。",
+          "alt": "原木收纳托盘局部近摄：浅边外侧木纹、圆弧转角过渡与盘底交界",
+          "caption": "木纹顺着外侧弧线延展，浅边转角连续过渡到盘底。",
+          "pending": ["需要一张商家实拍近摄：核实真实木纹、边缘倒角与表面涂装"]
+        },
+        {
+          "id": "lm-spu-07-scene",
+          "role": "scene",
+          "srcKey": "detail/tray-entryway.webp",
+          "origin": "ai-sample",
+          "size": [1448, 1086],
+          "colors": null,
+          "depicts": "浅木色托盘",
+          "colorVerified": false,
+          "source": "client/src/assets/products/lm-spu-07-hero.webp（参照浅盘形状独立生成的 AI 场景）",
+          "framing": "傍晚侧光，玄关木台面俯视，浅盘四角完整。",
+          "alt": "夕阳照在玄关的木托盘上，盘中放着钥匙、指环和眼镜",
+          "place": "傍晚玄关",
+          "sceneLine": "回到家，钥匙和眼镜放在一起。",
+          "pending": ["按实际尺寸与木色补拍玄关场景"]
+        }
+      ],
+      "missingFrames": [],
+      "pendingChecks": [
+        "木材种类（页面不得由木纹推断）",
+        "长宽高与边高",
+        "承重与表面处理（木蜡油 / 漆）",
+        "是否可水洗",
+        "为什么木质托盘会有岩灰 / 米白 / 墨黑三种规格（数据问题）"
+      ]
+    }
+  ]
+}

@@ -222,17 +222,9 @@ export function resolveQuickPick(
     };
   }
 
-  // 没有有效规格时：只有「只带 pick」保留普通打开；带数量或损坏参数都不能套到任意颜色。
-  if (pick.quantityInvalid) {
-    return {
-      status: "normal",
-      skuId: firstAvailable.id,
-      quantity: 1,
-      notice: "地址里的数量参数无效，已按 1 件显示，请确认规格。",
-      needsQuantityConfirm: false,
-    };
-  }
-  if (pick.quantity !== undefined) {
+  // 没有有效规格时：只有「只带 pick」保留普通打开；只要地址里显式带了数量
+  // （无论数量本身是否有效），都必须让顾客先选规格，不能替他把数量套到某个颜色上。
+  if (pick.quantityInvalid || pick.quantity !== undefined) {
     return {
       status: "reselect",
       quantity: 1,

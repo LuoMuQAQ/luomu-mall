@@ -2217,3 +2217,75 @@
     align-items: flex-start;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* 目录混排：同一排共用一套网格轨道（第四轮）                          */
+/* ------------------------------------------------------------------ */
+
+/* 真实目录里所有标题都只有一行，看不出同排价格错位。这里让每张卡跨 5 行、
+ * 用 subgrid 继承 `.cat-grid` 的轨道，于是「图 / 标题 / 副标题 / 价格 / 评分」
+ * 在同一排里共享高度：最长的标题决定本排标题轨道，价格与加号随之对齐。
+ * 短标题仍然只占一行。不支持 subgrid 的浏览器保持上面原有的 gap 排布。 */
+@supports (grid-template-rows: subgrid) {
+  .cat-grid {
+    /* 轨道之间的行间距交给轨道内的 padding-bottom，避免把图与标题也拉开 */
+    row-gap: 0;
+    --lm-card-band-gap: clamp(26px, 2.6vw, 40px);
+  }
+
+  .cat-grid > .lm-card {
+    display: grid;
+    grid-row: span 5;
+    grid-template-rows: subgrid;
+    gap: 0;
+    /* 每一格按内容高度贴顶摆放：短标题只占一行，价格不被拉伸后的轨道推偏 */
+    align-content: start;
+    align-items: start;
+  }
+
+  .cat-grid > .lm-card > .lm-card-body {
+    display: contents;
+  }
+
+  .cat-grid > .lm-card .lm-card-stage {
+    grid-row: 1;
+    margin-bottom: 11px;
+  }
+
+  .cat-grid > .lm-card .lm-card-body h3 {
+    grid-row: 2;
+  }
+
+  .cat-grid > .lm-card .lm-card-sub {
+    grid-row: 3;
+    margin-top: 3px;
+  }
+
+  .cat-grid > .lm-card .lm-card-foot {
+    grid-row: 4;
+    margin-top: 3px;
+  }
+
+  .cat-grid > .lm-card .lm-card-stats {
+    grid-row: 5;
+    margin-top: 3px;
+  }
+
+  /* 一排之间的空隙落在最后一个有内容的轨道上，同一排保持一致 */
+  .cat-grid > .lm-card > .lm-card-body:has(.lm-card-stats) > .lm-card-stats,
+  .cat-grid > .lm-card > .lm-card-body:not(:has(.lm-card-stats)) > .lm-card-foot {
+    padding-bottom: var(--lm-card-band-gap);
+  }
+}
+
+@media (max-width: 680px) {
+  @supports (grid-template-rows: subgrid) {
+    .cat-grid {
+      --lm-card-band-gap: 24px;
+    }
+
+    .cat-grid > .lm-card .lm-card-stage {
+      margin-bottom: 8px;
+    }
+  }
+}

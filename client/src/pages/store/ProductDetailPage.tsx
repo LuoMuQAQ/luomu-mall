@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Maximize2,
   MessageSquare,
   ShoppingBag,
   Ticket,
@@ -16,13 +17,20 @@ import { api, newSubmissionKey, query, useAction, useResource } from "../../lib/
 import { date, money, number } from "../../lib/format";
 import { productPhotoSource } from "../../lib/productPhotoSource";
 import {
+  buildProductGallery,
+  frameIndexForSpec,
+  frameNotice,
+} from "../../lib/productMediaSource";
+import { frameUrl, mediaCatalog, mediaUrl } from "../../assets/products/media";
+import {
   readQuickPick,
   resolveQuickPick,
   withoutQuickPickHref,
 } from "../../lib/pickRedirect";
-import { ProductPhoto, samplePhotoNotice } from "../../components/ProductPhoto";
-import cupBreakfast from "../../assets/detail/cup-breakfast.webp";
-import lampDesk from "../../assets/detail/lamp-desk.webp";
+import { ProductPhoto, productPhotoNotice } from "../../components/ProductPhoto";
+import type { ProductPhotoBranch } from "../../components/ProductPhoto";
+import { ProductGallery, PhotoViewer } from "../../components/ProductGallery";
+import type { GalleryImage } from "../../components/ProductGallery";
 import { markCheckoutBegin } from "./checkoutStorage";
 import { FavoriteButton, ProductCard, useCopyCoupon } from "./ProductCard";
 import { useStore } from "./StoreContext";
@@ -36,7 +44,7 @@ import {
   ResourceState,
   ReviewPhotos,
 } from "./StoreUI";
-import type { QuantityControl } from "./StoreUI";
+import type { QuantityControl, QuantityDraftState } from "./StoreUI";
 import type { Page, ProductDetail, ProductSummary, Review, Sku } from "./types";
 
 const swatches: Record<string, string> = {
@@ -61,33 +69,10 @@ function skuSwatch(sku: Sku): string | undefined {
 }
 
 /**
- * 使用场景素材，只关联已经核对过款式的两款商品，按 `spuCode` 映射、不按标题猜。
- * 来源与裁切范围记录在 `assets/detail/*.webp.json`：两张都是从首页生活场景裁出的
- * AI 视觉样图，正式售卖前需按实际款式与釉色重拍。
- * `modifier` 只负责在 store-detail.css 里给出各场景自己的取景比例与焦点。
+ * 使用场景与局部图改为读 `assets/products/catalog.json`：
+ * 每张图的来源、用途、适用颜色与待核实项都登记在那里，页面只消费结论。
+ * 编码或封面不再吻合（商家换过主图、编码不合规则）时整块自然收掉，不借用别的商品。
  */
-interface DetailScene {
-  src: string;
-  modifier: string;
-  place: string;
-  alt: string;
-}
-
-const detailScenes: Record<string, DetailScene> = {
-  "LM-SPU-06": {
-    src: lampDesk,
-    modifier: "is-desk",
-    place: "清晨书桌",
-    alt: "清晨书桌桌面上的晨光调光台灯，旁边是书本与键盘，墙面留着树影",
-  },
-  "LM-SPU-11": {
-    src: cupBreakfast,
-    modifier: "is-breakfast",
-    place: "早餐餐桌",
-    alt: "早餐餐桌上的白釉手冲咖啡杯，亚麻桌布上摆着面包与鲜橙",
-  },
-};
-
 interface ProductReviews extends Page<Review & { nickname: string }> {
   distribution: { rating: number; count: number }[];
 }
@@ -277,24 +262,49 @@ function ProductView({ product }: { product: ProductDetail }) {
   });
   const [skuId, setSkuId] = useState<number | undefined>(restored?.skuId);
   const [quantity, setQuantity] = useState(restored?.quantity ?? 1);
+  const [liveQuantity, setLiveQuantity] = useState<number | null>(null);
   const [restoreNotice, setRestoreNotice] = useState(restored?.notice ?? "");
   // 数量来自库存调整或损坏参数时，先让顾客明确确认；确认只解除拦截，不发请求。
   const [needsQuantityConfirm, setNeedsQuantityConfirm] = useState(
     restored?.needsQuantityConfirm ?? false,
   );
+  /**
+   * 同一个点击里 setState 还没生效，拦截判定读到的就会是旧值；
+   * 这里用 ref 同步记录「是否仍需确认」，避免输入框失焦先提交、随后点击仍被拦下的错觉。
+   */
+  const confirmGate = useRef(restored?.needsQuantityConfirm ?? false);
+  /** 顾客是否在待确认状态下主动改过数量；改过即视为接受调整。 */
+  const quantityEdited = useRef(false);
+  const setConfirm = (value: boolean) => {
+    confirmGate.current = value;
+    setNeedsQuantityConfirm(value);
+  };
   // 显式规格失效、属于其它商品或全部售罄时，顾客主动选规格前不预选任何颜色。
   const [selectionBlocked, setSelectionBlocked] = useState(
     restored?.status === "reselect" || restored?.status === "soldout",
   );
   const [guideNotice, setGuideNotice] = useState("");
   const [photo, setPhoto] = useState(0);
+  const [failedUrls, setFailedUrls] = useState<string[]>([]);
+  const [heroFallbackBranch, setHeroFallbackBranch] = useState<ProductPhotoBranch | undefined>(undefined);
+  const [standardBranch, setStandardBranch] = useState<ProductPhotoBranch | undefined>(undefined);
+  /** 查看大图时正在看的那张；null 表示没打开。关闭后规格、数量与滚动位置都不变。 */
+  const [viewerId, setViewerId] = useState<string | null>(null);
   const [showCoupons, setShowCoupons] = useState(false);
   const [atEnd, setAtEnd] = useState(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const specsRef = useRef<HTMLFieldSetElement>(null);
+  const buyRef = useRef<HTMLElement>(null);
   const quantityControl = useRef<QuantityControl>(null);
   const action = useAction();
   const copy = useCopyCoupon();
+
+  const galleryDepsKey = `${product.id}|${product.spuCode}|${product.coverUrl ?? ""}|${(product.gallery ?? []).join("|")}`;
+  useEffect(() => {
+    setFailedUrls([]);
+    setHeroFallbackBranch(undefined);
+    setStandardBranch(undefined);
+  }, [galleryDepsKey]);
 
   // 回跳参数只用于恢复一次选择；清掉它们但保留业务参数、重复参数和锚点。
   useEffect(() => {
@@ -328,27 +338,93 @@ function ProductView({ product }: { product: ProductDetail }) {
         ? `${money(minPrice)} – ${money(maxPrice)}`
         : money(minPrice);
   const shownQuantity = sku ? clampQuantity(quantity, sku.stock) : quantity;
-  const pictures = [
-    ...new Set([product.coverUrl, ...(product.gallery ?? [])].filter((src): src is string => Boolean(src))),
-  ];
-  // 样板棚拍图不只对应一个颜色，选规格时要说明这是示意图，避免让人以为换了颜色图片会跟着换。
-  const currentPicture = pictures[photo] ?? product.coverUrl;
-  const photoNote = samplePhotoNotice(
-    { spuCode: product.spuCode, coverUrl: currentPicture },
-    sku?.specSummary,
-  );
-  const photoAlt = photoNote
-    ? `${product.title} 商品示意图${sku ? `，已选${sku.specSummary}` : ""}`
-    : `${product.title} 商品图`;
-  // 场景只对已核对款式的两款商品启用。商家换过主图（封面不再是该编码的默认图）时撤下场景，
-  // 避免用与实际售卖款式不符的画面描述商品；判断与商品图规则保持一致。
-  const scene =
-    productPhotoSource({ spuCode: product.spuCode, coverUrl: product.coverUrl }).kind === "sample"
-      ? detailScenes[product.spuCode]
-      : undefined;
-  // 只保留消费者能看懂的示意标识；来源与重拍要求留在素材 JSON 与维护文档里。
+  const displayQuantity = sku ? clampQuantity(liveQuantity ?? shownQuantity, sku.stock) : shownQuantity;
+
+  // ── 统一图库：商家真实上传优先，仅在无上传且吻合编码+默认封面时采用样板清单 ─────
+  const resolved = buildProductGallery(product, mediaCatalog, mediaUrl, sku?.specSummary);
+  const markUrlFailed = (url: string) => {
+    setFailedUrls((current) => (current.includes(url) ? current : [...current, url]));
+  };
+
+  let galleryImages: GalleryImage[] = [];
+  let viewerFrames: GalleryImage[] = [];
+  let activeGalleryNotice: ReturnType<typeof frameNotice> | undefined;
+
+  if (resolved.mode === "uploaded") {
+    const valid = resolved.galleryImages.filter((item) => !failedUrls.includes(item.url));
+    galleryImages = valid;
+    viewerFrames = valid;
+  } else if (resolved.mode === "catalog") {
+    galleryImages = resolved.galleryImages;
+    const failedHero = galleryImages.some(
+      (item) => item.role === "hero" && failedUrls.includes(item.url),
+    );
+    const activeStageItem = galleryImages[Math.min(photo, Math.max(0, galleryImages.length - 1))];
+    if (activeStageItem?.role === "hero" && failedUrls.includes(activeStageItem.url)) {
+      activeGalleryNotice = productPhotoNotice(
+        product,
+        sku?.specSummary,
+        heroFallbackBranch ?? "sheet",
+      );
+    }
+    viewerFrames = resolved.viewerFrames.filter((item) => !failedUrls.includes(item.url));
+    void failedHero;
+  } else {
+    const photoSource = productPhotoSource(product);
+    const hasCover = Boolean(product.coverUrl?.trim());
+    const standardNotice = productPhotoNotice(product, sku?.specSummary, standardBranch);
+    const standardAlt = standardNotice
+      ? `${product.title}，${standardNotice.badge}${sku ? `，已选${sku.specSummary}` : ""}`
+      : `${product.title} 商品图`;
+    if (hasCover || photoSource.kind === "sample") {
+      const renderPhoto = () => (
+        <ProductPhoto
+          product={{ spuCode: product.spuCode, coverUrl: product.coverUrl }}
+          eager
+          alt={standardAlt}
+          onBranchChange={setStandardBranch}
+        />
+      );
+      const singleItem: GalleryImage = {
+        id: `standard-${product.id}`,
+        role: "hero",
+        url: product.coverUrl?.trim() ?? "",
+        alt: standardAlt,
+        notice: standardNotice,
+        render: renderPhoto,
+      };
+      galleryImages = [singleItem];
+      if (photoSource.kind === "sample" || (hasCover && !failedUrls.includes(singleItem.url))) {
+        viewerFrames = [
+          {
+            ...singleItem,
+            render: () => (
+              <span className="lm-photo-viewer-box">
+                <ProductPhoto
+                  product={{ spuCode: product.spuCode, coverUrl: product.coverUrl }}
+                  eager
+                  alt={standardAlt}
+                />
+              </span>
+            ),
+          },
+        ];
+      }
+    }
+  }
+
+  const detailFrame = resolved.detailFrame;
+  const sceneFrame = resolved.sceneFrame;
+  const detailUrl = detailFrame ? frameUrl(detailFrame) : undefined;
+  const sceneUrl = sceneFrame ? frameUrl(sceneFrame) : undefined;
+  const detailVisible = Boolean(detailFrame && detailUrl && !failedUrls.includes(detailUrl));
+  const sceneVisible = Boolean(sceneFrame && sceneUrl && !failedUrls.includes(sceneUrl));
+
+  const detailNotice = detailFrame ? frameNotice(detailFrame, sku?.specSummary) : null;
+  const sceneNotice = sceneFrame ? frameNotice(sceneFrame, sku?.specSummary) : null;
   const sceneLine =
-    product.description && product.description !== product.subtitle ? product.description : "";
+    sceneFrame?.sceneLine ??
+    (product.description && product.description !== product.subtitle ? product.description : "");
   const rows = specRows(product);
   const stockNote = sku
     ? sku.stock <= 10
@@ -361,28 +437,72 @@ function ProductView({ product }: { product: ProductDetail }) {
 
   function chooseSku(option: Sku) {
     if (action.busy) return;
-    // 重复点击同一颜色保留当前有效数量，只清掉过期提示；切换颜色才回到 1 件。
-    if (sku?.id !== option.id) setQuantity(1);
+    // 重复点击同一颜色保留当前数量与「待确认」状态；真正换到另一件规格才回到 1 件，
+    // 并清掉上一件规格留下的提示，避免用一次点击绕过数量确认。
+    if (sku?.id !== option.id) {
+      setQuantity(1);
+      setLiveQuantity(null);
+      setRestoreNotice("");
+      setConfirm(false);
+      quantityEdited.current = false;
+    }
     setSkuId(option.id);
     setSelectionBlocked(false);
-    setRestoreNotice("");
-    setNeedsQuantityConfirm(false);
     setGuideNotice("");
     action.clear();
+    // 换规格后优先定位到该规格可用的主图；没有专属配色映射时停在第一张。
+    const nextGallery = buildProductGallery(product, mediaCatalog, mediaUrl, option.specSummary);
+    const targetList =
+      nextGallery.mode === "uploaded"
+        ? nextGallery.galleryImages.filter((item) => !failedUrls.includes(item.url))
+        : nextGallery.galleryImages;
+    setPhoto(frameIndexForSpec(targetList, option.specSummary));
+  }
+
+  function handleDraftChange(state: QuantityDraftState) {
+    if (!state.dirty) {
+      setLiveQuantity(null);
+      return;
+    }
+    if (action.notice || action.error) action.clear();
+    if (state.validValue !== undefined) {
+      setLiveQuantity(state.validValue);
+      if (state.validValue !== quantity || state.raw !== String(quantity)) {
+        quantityEdited.current = true;
+      }
+    }
   }
 
   function changeQuantity(value: number) {
+    // 主动改了数量就视为接受调整；提示与确认按钮先留在原位，
+    // 否则失焦瞬间的布局位移会让随后的点击落空。
+    quantityEdited.current = true;
     setQuantity(value);
-    setRestoreNotice("");
-    setNeedsQuantityConfirm(false);
-    setGuideNotice("");
+    setLiveQuantity(null);
+    // 引导提示只换文案、不整体移除：同一处高度变化同样会吃掉紧随其后的点击。
+    setGuideNotice((current) => (current ? `已按 ${value} 件。` : current));
     action.clear();
   }
 
   function confirmQuantity() {
-    setNeedsQuantityConfirm(false);
+    quantityEdited.current = true;
+    setConfirm(false);
     setRestoreNotice("");
     action.clear();
+  }
+
+  /** 从图库或查看大图回到右侧购买信息，同时把焦点交还给购买区。 */
+  function backToBuy() {
+    setViewerId(null);
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const node = buyRef.current;
+        if (!node) return;
+        const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+        node.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" });
+        node.focus({ preventScroll: true });
+      }),
+    );
   }
 
   /** 不直接购买：提示并把焦点送回规格区，等顾客确认规格与数量。 */
@@ -401,15 +521,28 @@ function ProductView({ product }: { product: ProductDetail }) {
       return;
     }
     // 输入框可能尚未失焦（尤其触屏）：先提交最终值，再按这个值展示与提交。
+    // 提交结果区分未改动、有效输入与无效输入；无效时既不购买也不加购。
     const committed = quantityControl.current?.commit();
-    if (needsQuantityConfirm && committed === undefined) {
+    if (committed?.status === "invalid") {
+      quantityControl.current?.focusInput?.();
+      return;
+    }
+    // 库存减少或参数损坏时先把顾客拉回确认；只有「主动改过数量」或本次提交了有效输入才放行。
+    const confirmed = !confirmGate.current || quantityEdited.current || committed?.status === "changed";
+    if (!confirmed) {
       guideToSpecs();
       return;
     }
-    const targetQuantity = clampQuantity(committed ?? quantity, sku.stock);
-    if (committed !== undefined) {
+    if (confirmGate.current) {
+      // 放行之后才收起确认提示：点击已经落定，不会把按钮挤走而吃掉这次点击。
+      setConfirm(false);
+      setRestoreNotice("");
+      setGuideNotice("");
+    }
+    const targetQuantity = clampQuantity(committed?.value ?? quantity, sku.stock);
+    if (committed?.status === "changed") {
       setQuantity(targetQuantity);
-      setNeedsQuantityConfirm(false);
+      setConfirm(false);
       setRestoreNotice("");
     }
     if (immediate) {
@@ -439,15 +572,17 @@ function ProductView({ product }: { product: ProductDetail }) {
     }
     setGuideNotice("");
     setRestoreNotice("");
-    setNeedsQuantityConfirm(false);
+    setConfirm(false);
     const generation = sessionGeneration;
     void action.run(async () => {
       await api<{ id: number }>("/cart/items", {
         method: "POST",
         json: { skuId: sku.id, quantity: targetQuantity },
       });
-      if (!isSessionCurrent(generation)) return;
+      // 旧会话、已卸载或切换商品后的成功响应不得显示「已加入购物袋」，也不刷新角标。
+      if (!isSessionCurrent(generation)) return false;
       await refreshCart();
+      if (!isSessionCurrent(generation)) return false;
     }, "已加入购物袋。");
   }
 
@@ -462,33 +597,37 @@ function ProductView({ product }: { product: ProductDetail }) {
       </nav>
 
       <div className="lm-detail-layout dtl-layout">
-        <div className="lm-detail-gallery dtl-gallery">
-          <div className="lm-detail-stage dtl-stage">
-            <ProductPhoto
-              product={{ spuCode: product.spuCode, coverUrl: currentPicture }}
-              eager
-              alt={photoAlt}
-            />
-          </div>
-          {photoNote && <p className="dtl-photo-note">{photoNote}</p>}
-          {pictures.length > 1 && (
-            <div className="lm-detail-thumbs dtl-thumbs" role="group" aria-label="商品图集">
-              {pictures.map((src, index) => (
-                <button
-                  key={src}
-                  type="button"
-                  aria-pressed={index === photo}
-                  aria-label={`查看商品图 ${index + 1}`}
-                  onClick={() => setPhoto(index)}
-                >
-                  <ProductPhoto product={{ spuCode: product.spuCode, coverUrl: src }} />
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <ProductGallery
+          title={product.title}
+          images={galleryImages}
+          index={Math.min(photo, Math.max(0, galleryImages.length - 1))}
+          onIndexChange={setPhoto}
+          onZoom={(id) => {
+            if (viewerFrames.length > 0) setViewerId(id);
+          }}
+          onImageError={(image) => markUrlFailed(image.url)}
+          canZoom={viewerFrames.length > 0}
+          activeNotice={activeGalleryNotice}
+          fallback={
+            resolved.mode === "catalog" ? (
+              <ProductPhoto
+                product={{ spuCode: product.spuCode, coverUrl: product.coverUrl }}
+                eager
+                skipHero
+                alt={`${product.title}，商品示意图${sku ? `，已选${sku.specSummary}` : ""}`}
+                onBranchChange={setHeroFallbackBranch}
+              />
+            ) : undefined
+          }
+        />
 
-        <section className="lm-detail-buy dtl-buy" aria-label="商品购买信息">
+        <section
+          className="lm-detail-buy dtl-buy"
+          aria-label="商品购买信息"
+          ref={buyRef}
+          tabIndex={-1}
+          id="product-buy"
+        >
           <header className="dtl-title">
             <p className="dtl-kicker">
               <span>{product.categoryName}</span>
@@ -646,6 +785,7 @@ function ProductView({ product }: { product: ProductDetail }) {
                 key={sku?.id}
                 value={shownQuantity}
                 max={sku?.stock ?? 0}
+                onDraftChange={handleDraftChange}
                 onChange={changeQuantity}
                 disabled={!sku || action.busy}
                 controlRef={quantityControl}
@@ -656,7 +796,7 @@ function ProductView({ product }: { product: ProductDetail }) {
             </div>
             {sku && (
               <span className="dtl-subtotal">
-                合计 <strong className="lm-price">{money(sku.priceCents * shownQuantity)}</strong>
+                合计 <strong className="lm-price">{money(sku.priceCents * displayQuantity)}</strong>
               </span>
             )}
           </div>
@@ -709,26 +849,92 @@ function ProductView({ product }: { product: ProductDetail }) {
         </section>
       </div>
 
-      {/* 下半页先说明这件物品在生活中如何使用，再进入数据与评价。 */}
-      {scene && (
-        <section
-          className={`dtl-section dtl-scene ${scene.modifier}`}
-          aria-labelledby="product-scene-title"
-        >
+      {/* 下半页：一幅生活场景 → 一个值得看近的局部 → 规格与评价 → 同类在售。 */}
+      {sceneVisible && sceneFrame && sceneUrl && (
+        <section className="dtl-section dtl-scene" aria-labelledby="product-scene-title">
           <div className="dtl-section-head">
             <h2 id="product-scene-title">使用场景</h2>
-            <span className="dtl-section-note">{scene.place}</span>
+            <span className="dtl-section-note">{sceneFrame.place ?? "生活场景"}</span>
           </div>
           <div className="dtl-scene-body">
-            <figure className="dtl-scene-media">
-              <img src={scene.src} alt={scene.alt} loading="lazy" decoding="async" />
+            <figure
+              className="dtl-scene-media"
+              style={
+                sceneFrame.size
+                  ? { aspectRatio: `${sceneFrame.size[0]} / ${sceneFrame.size[1]}` }
+                  : undefined
+              }
+            >
+              <img
+                src={sceneUrl}
+                alt={sceneFrame.alt ?? `${product.title} 的使用场景`}
+                loading="lazy"
+                decoding="async"
+                onError={() => markUrlFailed(sceneUrl)}
+              />
+              <button
+                type="button"
+                className="dtl-zoom is-onfigure"
+                aria-label="放大查看使用场景"
+                onClick={() => setViewerId(sceneFrame.id)}
+              >
+                <Maximize2 size={15} aria-hidden="true" />
+                看大图
+              </button>
             </figure>
             <div className="dtl-scene-copy">
               {sceneLine && <p className="dtl-scene-line">{sceneLine}</p>}
-              <p className="dtl-scene-source">
-                AI 场景示意图{sku ? `；当前选择：${sku.specSummary}` : ""}。
-                实际款式、颜色与细节以收到的商品为准。
-              </p>
+              {sceneNotice && (
+                <p
+                  className={
+                    sceneNotice.tone === "warning" ? "dtl-scene-source is-warning" : "dtl-scene-source"
+                  }
+                >
+                  <span className="dtl-photo-badge">{sceneNotice.badge}</span>{" "}
+                </p>
+              )}
+              {!detailVisible && (
+                <button type="button" className="dtl-back-buy" onClick={backToBuy}>
+                  回到购买信息
+                  <ChevronRight size={13} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {detailVisible && detailFrame && detailUrl && (
+        <section className="dtl-section dtl-closeup" aria-labelledby="product-closeup-title">
+          <div className="dtl-section-head">
+            <h2 id="product-closeup-title">看近一点</h2>
+            <span className="dtl-section-note">{detailFrame.caption ?? "局部细节"}</span>
+          </div>
+          <div className="dtl-closeup-body">
+            <figure
+              className="dtl-closeup-media"
+              style={detailFrame.size ? { maxWidth: `${detailFrame.size[0]}px` } : undefined}
+            >
+              <button
+                type="button"
+                aria-label="放大查看局部图"
+                onClick={() => setViewerId(detailFrame.id)}
+              >
+                <img
+                  src={detailUrl}
+                  alt={detailFrame.alt ?? `${product.title} 的局部`}
+                  loading="lazy"
+                  decoding="async"
+                  onError={() => markUrlFailed(detailUrl)}
+                />
+              </button>
+            </figure>
+            <div className="dtl-closeup-copy">
+              {detailNotice && <p className="dtl-closeup-note">{detailNotice.badge}</p>}
+              <button type="button" className="dtl-back-buy" onClick={backToBuy}>
+                回到购买信息
+                <ChevronRight size={13} aria-hidden="true" />
+              </button>
             </div>
           </div>
         </section>
@@ -756,6 +962,18 @@ function ProductView({ product }: { product: ProductDetail }) {
 
       <RelatedSection product={product} />
 
+      {viewerId && viewerFrames.length > 0 && (
+        <PhotoViewer
+          title={product.title}
+          frames={viewerFrames}
+          activeId={viewerId}
+          onChange={setViewerId}
+          onClose={() => setViewerId(null)}
+          onBackToBuy={backToBuy}
+          onImageError={(frame) => markUrlFailed(frame.url)}
+        />
+      )}
+
       <div ref={sentinelRef} className="dtl-bar-sentinel" aria-hidden="true" />
 
       <div className="dtl-buybar" data-hidden={atEnd ? "true" : undefined}>
@@ -764,7 +982,7 @@ function ProductView({ product }: { product: ProductDetail }) {
             <span>
               合计{sku && <small>{sku.specSummary}</small>}
             </span>
-            <strong className="lm-price">{sku ? money(sku.priceCents * shownQuantity) : "—"}</strong>
+            <strong className="lm-price">{sku ? money(sku.priceCents * displayQuantity) : "—"}</strong>
           </div>
           <div className="dtl-buybar-actions">
             {action.notice ? (

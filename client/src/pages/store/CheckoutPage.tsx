@@ -1265,7 +1265,7 @@ function CheckoutContents({
                     tabIndex={-1}
                     aria-hidden="true"
                   >
-                    <ProductPhoto product={{ coverUrl: item.coverUrl }} eager={index < 3} />
+                    <ProductPhoto product={{ coverUrl: item.coverUrl }} selected={item.specSummary} eager={index < 3} />
                   </Link>
                   <div className="chk-item-copy">
                     <Link className="chk-item-name" to={`/products/${item.productId}`}>

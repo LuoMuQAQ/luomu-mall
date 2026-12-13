@@ -1,5 +1,5 @@
-import { useEffect, useImperativeHandle, useRef, useState } from "react";
-import type { ReactNode, Ref } from "react";
+import { useEffect, useId, useImperativeHandle, useRef, useState } from "react";
+import type { KeyboardEventHandler, ReactNode, Ref } from "react";
 import { ChevronLeft, ChevronRight, ImageOff, Minus, Plus, Star, X } from "lucide-react";
 import { money, number } from "../../lib/format";
 import type { Coupon } from "./types";
@@ -126,13 +126,18 @@ export function ProductImage({
   alt = "",
   eager = false,
   className = "",
+  onError: onImageError,
 }: {
   src?: string | null;
   alt?: string;
   eager?: boolean;
   className?: string;
+  onError?: () => void;
 }) {
   const [failed, setFailed] = useState<string>();
+  useEffect(() => {
+    setFailed(undefined);
+  }, [src]);
   if (!src || src === failed) {
     return (
       <span
@@ -146,12 +151,16 @@ export function ProductImage({
   }
   return (
     <img
+      key={src}
       className={`lm-img ${className}`}
       src={src}
       alt={alt}
       loading={eager ? "eager" : "lazy"}
       decoding="async"
-      onError={() => setFailed(src)}
+      onError={() => {
+        setFailed(src);
+        onImageError?.();
+      }}
     />
   );
 }
@@ -159,25 +168,45 @@ export function ProductImage({
 export function Modal({
   title,
   onClose,
+  onKeyDown,
+  shouldRestoreFocus,
   children,
   wide = false,
 }: {
   title: string;
   onClose: () => void;
+  onKeyDown?: KeyboardEventHandler<HTMLDialogElement>;
+  /** 卸载前若返回 false，则跳过自动把焦点还回触发按钮（例如改为跳转到购买区）。 */
+  shouldRestoreFocus?: () => boolean;
   children: ReactNode;
   wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const restoreRef = useRef(shouldRestoreFocus);
+  restoreRef.current = shouldRestoreFocus;
   useEffect(() => {
     const dialog = ref.current;
+    // 必须在 showModal() 抢焦点之前记录外部触发元素，并在弹窗关闭后绕开 inert 异步还回焦点。
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog?.showModal();
-    return () => dialog?.close();
+    return () => {
+      dialog?.close();
+      if (restoreRef.current && !restoreRef.current()) return;
+      if (!previous) return;
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          if (restoreRef.current && !restoreRef.current()) return;
+          if (previous.isConnected) previous.focus({ preventScroll: true });
+        }),
+      );
+    };
   }, []);
   return (
     <dialog
       className={wide ? "lm-modal wide" : "lm-modal"}
       ref={ref}
       aria-label={title}
+      onKeyDown={onKeyDown}
       onCancel={(event) => {
         event.preventDefault();
         onClose();
@@ -235,15 +264,76 @@ export function Rating({ value }: { value: number }) {
   );
 }
 
+export type QuantityIssue = "empty" | "not-integer" | "out-of-range";
+
+export interface QuantityInvalidInfo {
+  issue: QuantityIssue;
+  message: string;
+}
+
+export interface QuantityDraftState {
+  dirty: boolean;
+  validValue?: number;
+  raw: string | null;
+  liveInvalid: QuantityInvalidInfo | null;
+  committedInvalid: QuantityInvalidInfo | null;
+}
+
+/**
+ * 提交数量输入框的结果。调用方必须能分清四种情况，不能再用同一个 `undefined`
+ * 同时表示「没有修改」与「输入无效」——那正是商品页把 1.5 静默当成 3 件的根因。
+ */
+export type QuantityCommitResult =
+  | { status: "unchanged"; value: number }
+  | { status: "changed"; value: number }
+  | { status: "invalid"; issue: QuantityIssue; value: number; message: string };
+
 export interface QuantityControl {
-  /** 提交尚未失焦的输入值，返回实际生效的数量；没有待提交内容时返回 undefined。 */
-  commit: () => number | undefined;
+  /** 提交尚未失焦的输入值；`value` 一定是应当采用的数量（无效时是当前有效值）。 */
+  commit: (notifyParent?: boolean) => QuantityCommitResult;
+  /** 把焦点交回输入框：无效输入被拦截时用得上，顾客不必再找一次。 */
+  focusInput: () => void;
+  /** 保存失败后保留顾客输入的草稿，避免静默恢复旧值。 */
+  keepDraft: (raw: string, committedError?: QuantityInvalidInfo | null) => void;
+  /** 读取当前草稿校验状态（用于购物车勾选时复核未提交的草稿）。 */
+  inspectDraft: () => QuantityDraftState;
+}
+
+function quantityRangeMessage(max: number, limit: number): string {
+  return max < 1 ? "当前规格暂无库存。" : `请输入 1–${limit} 之间的整数（当前库存 ${max} 件）。`;
+}
+
+function formatQuantityIssue(nextIssue: QuantityIssue, max: number, limit: number): QuantityInvalidInfo {
+  const range = quantityRangeMessage(max, limit);
+  const message =
+    nextIssue === "empty"
+      ? `数量不能为空。${range}`
+      : nextIssue === "not-integer"
+        ? `只接受整数。${range}`
+        : `数量超出可选范围。${range}`;
+  return { issue: nextIssue, message };
+}
+
+function parseQuantityRaw(
+  raw: string,
+  max: number,
+  limit: number,
+): { ok: true; value: number } | { ok: false; info: QuantityInvalidInfo } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, info: formatQuantityIssue("empty", max, limit) };
+  if (!/^\d+$/.test(trimmed)) return { ok: false, info: formatQuantityIssue("not-integer", max, limit) };
+  const next = Number(trimmed);
+  if (!Number.isSafeInteger(next) || next < 1 || next > limit) {
+    return { ok: false, info: formatQuantityIssue("out-of-range", max, limit) };
+  }
+  return { ok: true, value: next };
 }
 
 export function Quantity({
   value,
   max,
   onChange,
+  onDraftChange,
   disabled,
   label = "数量",
   controlRef,
@@ -251,74 +341,171 @@ export function Quantity({
   value: number;
   max: number;
   onChange: (value: number) => void;
+  onDraftChange?: (state: QuantityDraftState) => void;
   disabled?: boolean;
   label?: string;
   controlRef?: Ref<QuantityControl>;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const [issue, setIssue] = useState<QuantityInvalidInfo | null>(null);
   const draftRef = useRef<string | null>(null);
+  const issueRef = useRef<QuantityInvalidInfo | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const limit = Math.max(1, Math.min(999, max));
+  const messageId = useId();
+  // 同一次交互里 blur 已经提交过、随后 click 再取一次时，闭包里的 value 还是旧值，
+  // 所以最近一次生效的数量要记在 ref 上，保证两次取到的是同一个最终值。
+  const latest = useRef(value);
+  latest.current = value;
+
+  function buildDraftState(
+    raw: string | null,
+    committedInvalid: QuantityInvalidInfo | null,
+  ): QuantityDraftState {
+    if (raw === null) {
+      return {
+        dirty: false,
+        validValue: value,
+        raw: null,
+        liveInvalid: null,
+        committedInvalid,
+      };
+    }
+    const parsed = parseQuantityRaw(raw, max, limit);
+    return {
+      dirty: true,
+      validValue: parsed.ok ? parsed.value : undefined,
+      raw,
+      liveInvalid: parsed.ok ? null : parsed.info,
+      committedInvalid,
+    };
+  }
+
+  function emitDraftState(raw: string | null, committedInvalid: QuantityInvalidInfo | null) {
+    onDraftChange?.(buildDraftState(raw, committedInvalid));
+  }
 
   function updateDraft(next: string | null) {
     draftRef.current = next;
     setDraft(next);
   }
 
-  function commit(): number | undefined {
+  function updateIssue(next: QuantityInvalidInfo | null) {
+    issueRef.current = next;
+    setIssue(next);
+  }
+
+  function fail(nextIssue: QuantityIssue): QuantityCommitResult {
+    const info = formatQuantityIssue(nextIssue, max, limit);
+    updateIssue(info);
+    emitDraftState(draftRef.current, info);
+    return { status: "invalid", issue: nextIssue, value: latest.current, message: info.message };
+  }
+
+  function commit(notifyParent = true): QuantityCommitResult {
+    const raw = draftRef.current;
+    if (raw === null) {
+      updateIssue(null);
+      emitDraftState(null, null);
+      return { status: "unchanged", value: latest.current };
+    }
     if (disabled) {
       updateDraft(null);
-      return undefined;
+      updateIssue(null);
+      emitDraftState(null, null);
+      return { status: "unchanged", value: latest.current };
     }
-    const raw = draftRef.current;
-    if (raw === null) return undefined;
+    const parsed = parseQuantityRaw(raw, max, limit);
+    if (!parsed.ok) {
+      // 保留草稿：失焦不能先把错误清掉，再让点击逻辑拿旧值继续。
+      return fail(parsed.info.issue);
+    }
+    const next = parsed.value;
     updateDraft(null);
-    if (!raw.trim() || !Number.isInteger(Number(raw))) return undefined;
-    const next = Math.min(Math.max(1, Number(raw)), limit);
-    if (next !== value) onChange(next);
-    return next;
+    updateIssue(null);
+    emitDraftState(null, null);
+    latest.current = next;
+    if (next !== value) {
+      if (notifyParent) onChange(next);
+      return { status: "changed", value: next };
+    }
+    return { status: "unchanged", value: next };
   }
 
-  useImperativeHandle(controlRef, () => ({ commit }));
+  useImperativeHandle(controlRef, () => ({
+    commit,
+    focusInput: () => inputRef.current?.focus(),
+    keepDraft: (raw: string, committedError: QuantityInvalidInfo | null = null) => {
+      updateDraft(raw);
+      updateIssue(committedError);
+      emitDraftState(raw, committedError);
+    },
+    inspectDraft: () => buildDraftState(draftRef.current, issueRef.current),
+  }));
 
   function step(delta: number) {
-    const committed = commit();
-    const base = committed ?? value;
-    onChange(Math.min(Math.max(1, base + delta), limit));
+    const result = commit(false);
+    if (result.status === "invalid") return;
+    const next = Math.min(Math.max(1, result.value + delta), limit);
+    latest.current = next;
+    if (next !== value) onChange(next);
   }
 
+  const shownValue = draft ?? value;
+  const shownNum = typeof shownValue === "number" ? shownValue : Number(shownValue);
+  const canStepDown = Number.isSafeInteger(shownNum) ? shownNum > 1 : value > 1;
+  const canStepUp = Number.isSafeInteger(shownNum) ? shownNum < limit : value < limit;
+
   return (
-    <div className="lm-qty">
-      <button
-        type="button"
-        disabled={disabled || value <= 1}
-        aria-label={`减少${label}`}
-        onClick={() => step(-1)}
-      >
-        <Minus size={15} />
-      </button>
-      <input
-        aria-label={label}
-        type="text"
-        inputMode="numeric"
-        value={draft ?? value}
-        disabled={disabled}
-        onChange={(event) => updateDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
+    <div className="lm-qty-field">
+      <div className={issue ? "lm-qty is-invalid" : "lm-qty"}>
+        <button
+          type="button"
+          disabled={disabled || !canStepDown}
+          aria-label={`减少${label}`}
+          onClick={() => step(-1)}
+        >
+          <Minus size={15} />
+        </button>
+        <input
+          ref={inputRef}
+          aria-label={label}
+          aria-invalid={issue ? true : undefined}
+          aria-describedby={issue ? messageId : undefined}
+          type="text"
+          inputMode="numeric"
+          value={shownValue}
+          disabled={disabled}
+          onChange={(event) => {
+            // 顾客一开始修改就收起上一次的错误，提交时再判定。
+            const nextRaw = event.target.value;
+            if (issueRef.current) updateIssue(null);
+            updateDraft(nextRaw);
+            emitDraftState(nextRaw, null);
+          }}
+          onBlur={() => {
+            commit(true);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter") return;
             event.preventDefault();
-            event.currentTarget.blur();
-          }
-        }}
-      />
-      <button
-        type="button"
-        disabled={disabled || value >= limit}
-        aria-label={`增加${label}`}
-        onClick={() => step(1)}
-      >
-        <Plus size={15} />
-      </button>
+            if (commit(true).status !== "invalid") event.currentTarget.blur();
+          }}
+        />
+        <button
+          type="button"
+          disabled={disabled || !canStepUp}
+          aria-label={`增加${label}`}
+          onClick={() => step(1)}
+        >
+          <Plus size={15} />
+        </button>
+      </div>
+      {issue && (
+        <p className="lm-qty-msg" id={messageId} role="alert">
+          {issue.message}
+        </p>
+      )}
     </div>
   );
 }

@@ -1,0 +1,7 @@
+{
+  "kind": "ai-sample",
+  "source": "client/src/assets/products/lm-spu-07-hero.webp",
+  "size": [1448, 1086],
+  "products": ["LM-SPU-07"],
+  "note": "参考浅木托盘的主图独立生成玄关场景样图。商家核实木色与尺寸后重拍。"
+}

@@ -4,7 +4,7 @@
  *
  * 覆盖七件事：
  *   1. 结构顺序：面包屑 → 左图右购买区 → 使用场景 → 规格信息 → 购买评价 → 同类在售 → 底部固定栏；
- *   2. 场景只对已核对款式的两台商品（LM-SPU-06 台灯 / LM-SPU-11 白釉杯）启用，商家换主图就撤下；
+ *   2. 场景按清单对台灯、托盘和白釉杯启用，商家换主图就撤下；
  *   3. 场景只给顾客留下图、场景名与「AI 场景示意图」标识；来源、裁切与重拍要求留在素材 JSON；
  *   4. 移动端取景：按真实 object-fit / object-position 算出可见画面，主体不被裁掉；
  *   5. 首屏服务信息只出现一次，规格信息只写接口里有的真实数据；
@@ -23,19 +23,32 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
-const outDir = join(here, "artifacts", "round2", "detail");
-const shotDir = join(here, "artifacts", "round2", "after-detail");
+const arg = (name, fallback) => {
+  const hit = process.argv.find((value) => value.startsWith(`--${name}=`));
+  return hit ? hit.slice(name.length + 3) : fallback;
+};
+// 默认仍写第二轮目录；本轮实测用 --out 指向 round4，不覆盖旧基线。
+const outDir = resolve(repo, arg("out", "docs/qa/artifacts/round2/detail"));
+const shotDir = outDir;
 await mkdir(outDir, { recursive: true });
 await mkdir(shotDir, { recursive: true });
 
 const WEB = (process.env.QA_WEB ?? "http://127.0.0.1:5173").replace(/\/$/, "");
 const LAMP = { id: 6, spu: "LM-SPU-06", title: "晨光调光台灯" };
 const CUP = { id: 11, spu: "LM-SPU-11", title: "白釉手冲咖啡杯" };
-/** 非场景商品：家居器物分类里的原木收纳托盘，用来证明结构按数据自然收放。 */
-const PLAIN = { id: 7, spu: "LM-SPU-07", title: "原木收纳托盘" };
+const PLAIN = { id: 5, spu: "LM-SPU-05", title: "山影陶瓷花器" };
+const TRAY = { id: 7, spu: "LM-SPU-07", title: "原木收纳托盘" };
+
+/** 第四轮：每件商品的素材清单与其中的场景短句都登记在 catalog.json。 */
+const mediaCatalog = JSON.parse(
+  await readFile(new URL("../../client/src/assets/products/catalog.json", import.meta.url), "utf8"),
+);
+const mediaEntry = (spu) => mediaCatalog.products.find((item) => item.spuCode === spu);
+const sceneFrameOf = (spu) => mediaEntry(spu)?.frames.find((frame) => frame.role === "scene");
 
 /** 主体在源图里的像素范围：用来判断裁切有没有切掉台灯 / 杯体。 */
 const SUBJECTS = {
+  tray: { image: "tray-entryway", natural: { width: 1448, height: 1086 }, box: { x0: 196, y0: 285, x1: 1201, y1: 873 } },
   lamp: { image: "lamp-desk", natural: { width: 700, height: 700 }, box: { x0: 118, y0: 58, x1: 412, y1: 472 } },
   cup: { image: "cup-breakfast", natural: { width: 900, height: 540 }, box: { x0: 275, y0: 128, x1: 535, y1: 352 } },
 };
@@ -342,21 +355,33 @@ try {
       await page.goto(`/products/${item.id}`, { waitUntil: "domcontentloaded" });
       await page.locator(".dtl-stage").first().waitFor({ timeout: 20_000 });
       const state = await sceneState(page);
-      const expected = item.spuCode === LAMP.spu || item.spuCode === CUP.spu;
+      // 第四轮：场景按 catalog.json 登记的画面为准。
+      const expected = Boolean(sceneFrameOf(item.spuCode));
       if (state.present !== expected) missing.push(`${item.spuCode}#${item.id}=${state.present}`);
       if (state.present) scenePages.push({ spu: item.spuCode, src: state.src, title: state.title, id: item.id });
     }
     measured.scenePages = scenePages;
+    const withScene = catalog.items.filter((item) => sceneFrameOf(item.spuCode)).map((item) => item.spuCode);
     check(
-      `场景只在 ${LAMP.spu} 与 ${CUP.spu} 出现（其余 ${catalog.items.length - 2} 件不显示场景区）`,
-      scenePages.length === 2 && missing.length === 0,
+      `场景只在登记了场景画面的 ${withScene.join(" 与 ")} 出现（其余 ${catalog.items.length - withScene.length} 件不显示场景区）`,
+      scenePages.length === withScene.length && missing.length === 0,
       missing.length ? missing.join(", ") : scenePages.map((item) => `${item.spu}:${item.src}`).join(" / "),
     );
     check(
-      "两款场景各自用专属素材，没有给所有商品套同一张书桌",
+      "每件场景各自用专属素材，没有给所有商品套同一张书桌",
       new Set(scenePages.map((item) => item.src)).size === scenePages.length &&
-        scenePages.every((item) => (item.spu === LAMP.spu ? /lamp-desk/.test(item.src ?? "") : /cup-breakfast/.test(item.src ?? ""))),
+        scenePages.every((item) => (item.src ?? "").includes(sceneFrameOf(item.spu)?.srcKey.split("/").pop() ?? "____")),
       scenePages.map((item) => `${item.spu} → ${item.src}`).join(" / "),
+    );
+    check(
+      `${PLAIN.spu} 的场景还没制作时不渲染场景区，也不借用别的商品的场景`,
+      (await (async () => {
+        await page.goto(`/products/${PLAIN.id}`, { waitUntil: "domcontentloaded" });
+        await page.locator(".dtl-stage").first().waitFor({ timeout: 20_000 });
+        const state = await sceneState(page);
+        return state.present === false && state.title === null;
+      })()) && !sceneFrameOf(PLAIN.spu),
+      "缺场景时不渲染占位图",
     );
     await context.close();
   }
@@ -365,6 +390,7 @@ try {
   for (const [label, product, imageKey] of [
     ["台灯", LAMP, "lamp-desk"],
     ["白釉杯", CUP, "cup-breakfast"],
+    ["托盘", TRAY, "tray-entryway"],
   ]) {
     console.log(`${label} · 场景结构与来源`);
     const detail = await apiGet(`/catalog/products/${product.id}`);
@@ -383,12 +409,12 @@ try {
       Boolean(state.src?.includes(imageKey)) && state.src !== state.stageSrc,
       `${state.src} ≠ ${state.stageSrc}`,
     );
-    const expectedLine =
-      detail.description && detail.description !== detail.subtitle ? detail.description : null;
+    // 第四轮场景短句登记在 catalog.json（例如「书摊开，灯放在手边。」），不再取商品描述。
+    const expectedLine = sceneFrameOf(product.spu)?.sceneLine ?? null;
     check(
-      `${label} 场景说明不重复首屏副标题，只保留商品资料里不同的描述`,
-      state.line === expectedLine,
-      `${state.line ?? "(无说明)"} / 资料：${detail.description ?? detail.subtitle ?? "(无)"}`,
+      `${label} 场景短句来自素材清单，且与首屏副标题不同`,
+      state.line === expectedLine && Boolean(expectedLine) && state.line !== detail.subtitle,
+      `${state.line ?? "(无说明)"} / 清单：${expectedLine ?? "(无)"} / 副标题：${detail.subtitle ?? "(无)"}`,
     );
     check(
       `${label} 场景说明不等于首屏副标题`,
@@ -399,27 +425,36 @@ try {
       `${label} 顾客只看到 AI 场景示意标识，看不到内部制作说明`,
       /AI 场景示意图/.test(state.source ?? "") &&
         !/来源|重拍|正式售卖/.test(state.source ?? "") &&
-        /当前选择/.test(state.source ?? ""),
+        !/当前选择|以收到/.test(state.source ?? ""),
       state.source,
     );
     const meta = JSON.parse(
       await readFile(join(repo, `client/src/assets/detail/${imageKey}.webp.json`), "utf8"),
     );
     check(
-      `${label} 素材元数据保存来源、裁切与关联编码`,
-      meta.source?.includes("assets/home/") &&
-        meta.crop?.width > 0 &&
-        meta.crop?.height > 0 &&
+      `${label} 素材元数据保存来源、取景与关联编码`,
+      (product === TRAY
+        ? meta.kind === "ai-sample" && meta.source?.endsWith("lm-spu-07-hero.webp") && meta.size?.join("x") === "1448x1086"
+        : meta.source?.includes("assets/home/") && meta.crop?.width > 0 && meta.crop?.height > 0) &&
         Array.isArray(meta.products) &&
         meta.products.includes(product.spu) &&
         /样图/.test(meta.note ?? "") &&
         /重拍/.test(meta.note ?? ""),
-      `${meta.source} / ${meta.crop?.width}×${meta.crop?.height} / ${meta.products?.join(",")}`,
+      `${meta.source} / ${meta.size?.join("×") ?? [meta.crop?.width, meta.crop?.height].join("×")} / ${meta.products?.join(",")}`,
     );
+    const sceneControls = await page.evaluate(() => ({
+      carousel: document.querySelectorAll(".dtl-scene [aria-label='上一张'], .dtl-scene [aria-label='下一张']").length,
+      dots: document.querySelectorAll(".dtl-scene .lm-dot").length,
+      images: document.querySelectorAll(".dtl-scene img").length,
+    }));
     check(
       `${label} 场景区只有一张图，没有轮播箭头、白点或促销层`,
-      state.images === 1 && state.buttons === 0 && !/限时|秒杀|立减|立即选购|白点/.test(state.text ?? ""),
-      `${state.images} 图 / ${state.buttons} 按钮`,
+      state.images === 1 &&
+        sceneControls.images === 1 &&
+        sceneControls.carousel === 0 &&
+        sceneControls.dots === 0 &&
+        !/限时|秒杀|立减|立即选购|白点/.test(state.text ?? ""),
+      `${state.images} 图 / 轮播 ${sceneControls.carousel} / 按钮 ${state.buttons}`,
     );
     await context.close();
   }
@@ -701,6 +736,7 @@ try {
   for (const [label, product, subject] of [
     ["台灯", LAMP, SUBJECTS.lamp],
     ["白釉杯", CUP, SUBJECTS.cup],
+    ["托盘", TRAY, SUBJECTS.tray],
   ]) {
     console.log(`${label} · 各视口取景`);
     for (const [width, height] of [
@@ -899,7 +935,7 @@ try {
         notes: [
           "改前基线：docs/qa/artifacts/round2/before/detail-*-{1440x900,768x1024,390x844}.png",
           "改后全页截图：docs/qa/artifacts/round2/after-detail/detail-*-{1440x900,768x1024,390x844}.png（round2-shots.mjs）与本目录 detail-*-*.png",
-          "场景素材：client/src/assets/detail/{lamp-desk,cup-breakfast}.webp，来源与裁切范围见同目录 *.webp.json，均标注为样图。",
+          "场景素材：client/src/assets/detail/{lamp-desk,cup-breakfast,tray-entryway}.webp，来源与裁切范围见同目录 *.webp.json，均标注为样图。",
         ],
       },
       null,

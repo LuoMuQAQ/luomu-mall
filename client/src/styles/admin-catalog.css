@@ -468,7 +468,14 @@ a.adc-product:hover .adc-product-copy strong {
   overflow: hidden;
 }
 
-.adc-thumb .studio-photo img {
+.adc-thumb .studio-photo--single img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.adc-thumb .studio-photo--sheet img {
   display: block;
   width: 200%;
   height: 200%;
@@ -476,15 +483,15 @@ a.adc-product:hover .adc-product-copy strong {
   object-fit: cover;
 }
 
-.adc-thumb .studio-photo .view-1 {
+.adc-thumb .studio-photo--sheet .view-1 {
   transform: translateX(-50%);
 }
 
-.adc-thumb .studio-photo .view-2 {
+.adc-thumb .studio-photo--sheet .view-2 {
   transform: translateY(-50%);
 }
 
-.adc-thumb .studio-photo .view-3 {
+.adc-thumb .studio-photo--sheet .view-3 {
   transform: translate(-50%, -50%);
 }
 

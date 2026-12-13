@@ -382,6 +382,28 @@
   font-weight: 600;
 }
 
+/* 数量输入：无效时在输入框下面直接说明允许范围，不靠弹窗或全页错误 */
+.lm-qty-field {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--lm-space-1);
+  min-width: 0;
+}
+
+.lm-qty.is-invalid {
+  border-color: var(--lm-danger);
+  box-shadow: inset 0 0 0 1px var(--lm-danger);
+}
+
+.lm-qty-msg {
+  max-width: 30ch;
+  color: var(--lm-danger);
+  font-size: var(--lm-text-xs);
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
 /* Modal */
 .lm-modal {
   width: min(560px, calc(100% - 28px));
@@ -1043,7 +1065,14 @@
   overflow: hidden;
 }
 
-.studio-photo img {
+.studio-photo--single img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.studio-photo--sheet img {
   display: block;
   width: 200%;
   height: 200%;
@@ -1051,15 +1080,15 @@
   object-fit: cover;
 }
 
-.studio-photo .view-1 {
+.studio-photo--sheet .view-1 {
   transform: translateX(-50%);
 }
 
-.studio-photo .view-2 {
+.studio-photo--sheet .view-2 {
   transform: translateY(-50%);
 }
 
-.studio-photo .view-3 {
+.studio-photo--sheet .view-3 {
   transform: translate(-50%, -50%);
 }
 

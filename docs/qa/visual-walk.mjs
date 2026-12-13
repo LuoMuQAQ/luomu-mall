@@ -18,7 +18,12 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
-const outDir = join(here, "artifacts", "visual");
+const argOf = (name, fallback) => {
+  const hit = process.argv.find((value) => value.startsWith(`--${name}=`));
+  return hit ? hit.slice(name.length + 3) : fallback;
+};
+// 默认仍写 docs/qa/artifacts/visual；第四轮实测用 --out 指向 round4，保留旧基线。
+const outDir = resolve(repo, argOf("out", "docs/qa/artifacts/visual"));
 await mkdir(outDir, { recursive: true });
 
 const WEB = (process.env.QA_WEB ?? "http://127.0.0.1:5186").replace(/\/$/, "");

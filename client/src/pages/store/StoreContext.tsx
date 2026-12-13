@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
-import { api, ApiError, message, query, useResource } from "../../lib/api";
+import { api, ApiError, bindApiSession, message, query, useResource } from "../../lib/api";
 import type { Resource } from "../../lib/api";
 import { resolveCartRefresh } from "../../lib/sessionScope";
 import type { CartRefreshScope } from "../../lib/sessionScope";
@@ -49,6 +49,11 @@ function useStoreState(): StoreState {
   const couponResource = useResource<Coupon[]>("/catalog/coupons/available");
 
   const isSessionCurrent = useCallback((generation: number) => generation === session.current, []);
+
+  // 让 `api()` 在派发全局登录失效之前比对会话代次：旧会话晚到的 401 不得退出新账户。
+  useEffect(() => {
+    bindApiSession(() => session.current);
+  }, []);
 
   const setUser = useCallback((next: User | null) => {
     if (next?.id !== currentId.current) {

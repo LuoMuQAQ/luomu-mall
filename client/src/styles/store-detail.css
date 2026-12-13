@@ -83,15 +83,6 @@
   object-position: 50% 20%;
 }
 
-/* 白釉杯是横幅裁切，换成 3:2 取景，完整留下杯身、面包与鲜橙 */
-.dtl-scene.is-breakfast .dtl-scene-media {
-  aspect-ratio: 3 / 2;
-}
-
-.dtl-scene.is-breakfast .dtl-scene-media img {
-  object-position: 50% 50%;
-}
-
 /* 说明句与图顶对齐、样图来源落在这一列的底部，读起来像图下的图注 */
 .dtl-scene-copy {
   display: flex;
@@ -206,5 +197,268 @@
 
   .dtl-related-grid .lm-card-foot .lm-price {
     font-size: var(--lm-text-sm);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 图库：主图、来源说明、查看大图与局部图（第四轮）                    */
+/* ------------------------------------------------------------------ */
+
+/* 主图保持方图稳定比例，查看大图按钮压在右下角，不遮住商品 */
+.dtl-stage {
+  position: relative;
+  touch-action: pan-y pinch-zoom;
+}
+
+.dtl-stage-img {
+  object-fit: contain;
+}
+
+.dtl-stage .studio-photo--single img {
+  object-fit: contain;
+}
+
+.dtl-zoom {
+  position: absolute;
+  right: var(--lm-space-3);
+  bottom: var(--lm-space-3);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lm-space-1);
+  min-height: 32px;
+  padding: 0 var(--lm-space-2);
+  border: 1px solid var(--lm-line);
+  border-radius: var(--lm-radius-sm);
+  background: rgb(255 255 255 / 92%);
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+  font-weight: var(--lm-weight-medium);
+}
+
+.dtl-zoom:hover,
+.dtl-zoom:focus-visible {
+  border-color: var(--lm-ink);
+  color: var(--lm-ink);
+}
+
+/* 场景图上的按钮跟着图走，位置与主图一致 */
+.dtl-zoom.is-onfigure {
+  bottom: var(--lm-space-3);
+  right: var(--lm-space-3);
+}
+
+/* 图旁说明：一个短标签 + 一句关系说明，警告态只换文字色与描边 */
+.dtl-photo-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--lm-space-1) var(--lm-space-2);
+  margin: var(--lm-space-3) 0 0;
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  line-height: var(--lm-leading-body);
+  text-wrap: pretty;
+}
+
+.dtl-photo-badge {
+  display: inline-block;
+  padding: 0 5px;
+  border: 1px solid var(--lm-line);
+  border-radius: var(--lm-radius-xs);
+  color: var(--lm-ink-secondary);
+  font-size: 12px;
+  font-weight: var(--lm-weight-medium);
+  white-space: nowrap;
+}
+
+.dtl-photo-note.is-warning .dtl-photo-badge {
+  border-color: var(--lm-warning);
+  color: var(--lm-warning);
+}
+
+/* 图片浏览后回到购买区：长页深处保留一个轻量文字入口，消除原生按钮底色与边框 */
+.dtl-back-buy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  min-height: 40px;
+  margin-top: var(--lm-space-2);
+  padding: 6px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-xs);
+  text-underline-offset: 3px;
+}
+
+.dtl-back-buy:hover,
+.dtl-back-buy:focus-visible {
+  color: var(--lm-ink);
+  text-decoration: underline;
+}
+
+/* 「看近一点」：局部图按不高于原始像素的宽度展示，避免放大重采样；说明放在图旁 */
+.dtl-closeup-body {
+  display: grid;
+  grid-template-columns: minmax(0, min(100%, 560px)) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(var(--lm-space-4), 3vw, 40px);
+}
+
+.dtl-closeup-media {
+  margin: 0;
+  width: 100%;
+}
+
+.dtl-closeup-media button {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--lm-radius-xs);
+  background: var(--lm-tile);
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.dtl-closeup-media img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.dtl-closeup-copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lm-space-2);
+  min-width: 0;
+  max-width: 46ch;
+}
+
+.dtl-closeup-note {
+  margin: 0;
+  color: var(--lm-muted);
+  font-size: var(--lm-text-xs);
+  line-height: var(--lm-leading-body);
+  text-wrap: pretty;
+}
+
+.dtl-scene-source.is-warning {
+  color: var(--lm-warning);
+}
+
+/* 查看大图：图片居中、下方缩略图条与动作区，不引入相册依赖 */
+.lm-photo-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lm-space-3);
+}
+
+.lm-photo-viewer-stage {
+  display: grid;
+  place-items: center;
+  min-height: 200px;
+  max-height: 62vh;
+  padding: var(--lm-space-3);
+  background: var(--lm-tile);
+  border-radius: var(--lm-radius-xs);
+  overflow: auto;
+  touch-action: pan-y pinch-zoom;
+}
+
+.lm-photo-viewer-box {
+  display: block;
+  width: min(100%, 480px);
+  aspect-ratio: 1;
+}
+
+.lm-photo-viewer-img {
+  max-width: 100%;
+  max-height: calc(62vh - var(--lm-space-5));
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.lm-photo-viewer-cap {
+  margin: 0;
+  color: var(--lm-ink-secondary);
+  font-size: var(--lm-text-sm);
+}
+
+.lm-photo-viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--lm-space-2);
+}
+
+.lm-photo-viewer-strip {
+  display: flex;
+  flex: 1;
+  gap: var(--lm-space-2);
+  padding: 2px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.lm-photo-viewer-strip button {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  padding: 2px;
+  border: 1px solid var(--lm-line);
+  border-radius: var(--lm-radius-sm);
+  background: var(--lm-tile);
+  overflow: hidden;
+}
+
+.lm-photo-viewer-strip [aria-pressed="true"] {
+  border-color: var(--lm-ink);
+  box-shadow: inset 0 0 0 1px var(--lm-ink);
+}
+
+.lm-photo-viewer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--lm-space-2);
+}
+
+/* 数量无效时的说明在输入框下面，购买区里不要被固定栏遮住 */
+.dtl-qty-field {
+  min-width: 0;
+}
+
+@media (max-width: 920px) {
+  .dtl-closeup-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--lm-space-3);
+  }
+
+  /* 局部图跟随列宽收缩即可：上限仍是素材的原始像素，不做放大重采样 */
+  .dtl-closeup-media {
+    width: 100%;
+  }
+
+  .lm-photo-viewer-stage {
+    max-height: 54vh;
+    padding: var(--lm-space-2);
+  }
+
+  .lm-photo-viewer-img {
+    max-height: calc(54vh - var(--lm-space-4));
+  }
+}
+
+@media (max-width: 680px) {
+  .dtl-zoom {
+    right: var(--lm-space-2);
+    bottom: var(--lm-space-2);
+    min-height: 30px;
+  }
+
+  .lm-photo-viewer-strip button {
+    width: 48px;
+    height: 48px;
   }
 }

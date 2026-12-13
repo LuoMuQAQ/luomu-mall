@@ -20,7 +20,12 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
-const outDir = join(here, "artifacts", "round2", "photos");
+const arg = (name, fallback) => {
+  const hit = process.argv.find((value) => value.startsWith(`--${name}=`));
+  return hit ? hit.slice(name.length + 3) : fallback;
+};
+// 第四轮起默认仍写第二轮目录；本轮实测用 --out 指向 round4，不覆盖旧基线。
+const outDir = resolve(repo, arg("out", "docs/qa/artifacts/round2/photos"));
 await mkdir(outDir, { recursive: true });
 
 const WEB = (process.env.QA_WEB ?? "http://127.0.0.1:5173").replace(/\/$/, "");
@@ -111,27 +116,45 @@ try {
     });
     await page.goto(`/products/${lamp.id}`, { waitUntil: "networkidle" });
     const initial = await stage(page);
-    check("台灯主图使用样板棚拍图", initial.src?.includes("daily"), initial.src);
+    // 第四轮：三件样板改用 assets/products 下的单件素材；编码与封面不吻合时仍退回真实封面。
+    check("台灯默认显示岩灰专属素材", initial.src?.includes("lm-spu-06-gray"), initial.src);
     check("台灯主图替代文本说明是商品图", /晨光调光台灯/.test(initial.alt ?? ""), initial.alt);
-    check("主图说明写明这是示意图", /商品示意图/.test(initial.note ?? ""), initial.note);
+    check("主图说明标明图片来源", /通用示意图|AI 配色示意|商品示意图/.test(initial.note ?? ""), initial.note);
     check("默认不替顾客改选颜色", /岩灰/.test(initial.selectedSpec ?? ""), initial.selectedSpec);
 
-    // 切到墨黑：价格与已选文字同步，图片不变但说明写明已选墨黑
+    // 切到墨黑，价格、说明和专属素材一起变化。
     await page.locator('.dtl-spec:has-text("墨黑")').click();
     await page.waitForTimeout(250);
     const dark = await stage(page);
+    check("墨黑使用独立示意图", dark.src?.includes("lm-spu-06-black") && dark.note?.includes("AI 配色示意"), dark.src);
     check("切换墨黑后已选文字与价格同步", /墨黑/.test(dark.selectedSpec ?? "") && dark.price !== initial.price, `${dark.selectedSpec} ${dark.price}`);
     check("切换墨黑后主图说明写明已选墨黑", /已选墨黑/.test(dark.note ?? ""), dark.note);
-    check("主图替代文本带上已选颜色", /墨黑/.test(dark.alt ?? ""), dark.alt);
+    check("主图替代文本带上已选颜色", /已选墨黑/.test(dark.alt ?? ""), dark.alt);
     check("没有用 CSS 滤镜伪造颜色", (dark.filter ?? "none") === "none", dark.filter);
     check("没有为主图新增一次详情请求", detailRequests === 1, `详情请求 ${detailRequests}`);
-    check("单图时不渲染装饰缩略图", dark.thumbCount === 0, `缩略图 ${dark.thumbCount}`);
+    // 第四轮图库是「主图 + 生活场景」两张，缩略图数量必须与实际画面数一致。
+    check("多图时才渲染缩略图且数量与画面一致", dark.thumbCount === 2, `缩略图 ${dark.thumbCount}`);
+    const thumbState = await page.evaluate(() => {
+      const buttons = [...document.querySelectorAll(".dtl-thumbs button")];
+      return {
+        pressed: buttons.filter((node) => node.getAttribute("aria-pressed") === "true").length,
+        labels: buttons.map((node) => node.getAttribute("aria-label")),
+      };
+    });
+    check("缩略图有且只有一个选中态", thumbState.pressed === 1, JSON.stringify(thumbState));
+    await page.locator(".dtl-thumbs button").nth(1).click();
+    await page.waitForTimeout(250);
+    const switched = await stage(page);
+    check("点击缩略图后主图换成第二张", switched.src !== dark.src, `${dark.src} → ${switched.src}`);
+    await page.locator(".dtl-thumbs button").nth(0).click();
+    await page.waitForTimeout(250);
     await shot(page, "lamp-dark");
 
     await page.locator('.dtl-spec:has-text("米白")').click();
     await page.waitForTimeout(200);
     const ivory = await stage(page);
-    check("切换米白后说明同步为已选米白", /已选米白/.test(ivory.note ?? ""), ivory.note);
+    check("切换米白后说明同步为米白", /米白/.test(ivory.note ?? ""), ivory.note);
+    check("米白使用原有主图并标明 AI 配色示意", ivory.src?.includes("lm-spu-06-hero") && ivory.note?.includes("AI 配色示意"), ivory.note);
 
     // 触屏与键盘：规格按钮可用 Tab 聚焦，焦点环可见
     const focusRing = await page.evaluate(async () => {
@@ -158,7 +181,7 @@ try {
     await page.waitForTimeout(250);
     const cupStage = await stage(page);
     check("白釉杯切换颜色后说明写明已选", /已选墨黑/.test(cupStage.note ?? ""), cupStage.note);
-    check("白釉杯主图仍是同一张示意图", cupStage.src?.includes("daily"), cupStage.src);
+    check("白釉杯主图使用该商品的专属素材", cupStage.src?.includes("lm-spu-11-hero"), cupStage.src);
     check("白釉杯替代文本包含已选颜色", /墨黑/.test(cupStage.alt ?? ""), cupStage.alt);
     await shot(page, "cup-dark");
     await context.close();
@@ -177,7 +200,7 @@ try {
     });
     await page.goto(`/products/${lamp.id}`, { waitUntil: "networkidle" });
     const custom = await stage(page);
-    check("不合规则编码不套用样板图", !custom.src?.includes("daily"), custom.src);
+    check("不合规则编码不套用专属素材", !custom.src?.includes("lm-spu-06-") && !custom.src?.includes("daily"), custom.src);
     check("不合规则编码回退到真实封面", (custom.src ?? "").includes("spu-06.svg"), custom.src);
     check("没有样板图说明", custom.note === null, custom.note);
     await shot(page, "custom-code");
@@ -196,7 +219,7 @@ try {
     });
     await page.goto(`/products/${lamp.id}`, { waitUntil: "networkidle" });
     const mismatch = await stage(page);
-    check("错配封面不套用样板图", !mismatch.src?.includes("daily"), mismatch.src);
+    check("错配封面不套用专属素材", !mismatch.src?.includes("lm-spu-06-") && !mismatch.src?.includes("daily"), mismatch.src);
     check("错配封面原样使用真实路径", (mismatch.src ?? "").includes("spu-11.svg"), mismatch.src);
     await shot(page, "cover-mismatch");
     await context.close();
@@ -210,7 +233,7 @@ try {
       const url = route.request().url();
       // 只打断 <img> 真正发出的图片请求；Vite 开发模式下 `?import` 是模块图的一部分，
       // 一并打断会让整个页面加载失败，测不到回退逻辑。
-      if (/daily[^/]*\.webp/.test(url) && !url.includes("import")) return route.abort();
+      if (/daily[^/]*\.webp|lm-spu-06-(hero|gray|black|detail)\.webp/.test(url) && !url.includes("import")) return route.abort();
       return route.continue();
     });
     await page.goto(`/products/${lamp.id}`, { waitUntil: "networkidle" });

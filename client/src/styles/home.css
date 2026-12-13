@@ -654,6 +654,10 @@ a.cover-link {
 
 /* 样板图说明：图片只说明款式，颜色与规格以所选规格为准 */
 .quick-photo-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
   margin: 6px 0;
   color: var(--lm-muted);
   font-size: var(--lm-text-xs);

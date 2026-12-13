@@ -475,6 +475,19 @@
   text-align: center;
 }
 
+.bag-summary-note.is-error,
+.bag-bar-note.is-error {
+  color: var(--lm-danger);
+  text-align: left;
+}
+
+.bag-locate-invalid {
+  color: var(--lm-ink);
+  font-size: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* 手机固定结算条：件数 + 金额 + 去结算，底部留安全区 */
 .bag-bar {
   display: none;
@@ -558,12 +571,12 @@
   }
 
   .bag-page {
-    padding-bottom: calc(112px + env(safe-area-inset-bottom));
+    padding-bottom: calc(136px + env(safe-area-inset-bottom));
   }
 
   /* 固定结算栏停在地面之上：页脚最后一行（含管理后台入口）也要能点到。 */
   body:has(.bag-bar) .lm-footer {
-    padding-bottom: calc(104px + env(safe-area-inset-bottom));
+    padding-bottom: calc(130px + env(safe-area-inset-bottom));
   }
 
   .bag-bar {
