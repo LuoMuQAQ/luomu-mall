@@ -5,9 +5,18 @@
 胡喆 · 202430452451 · 网络工程
 
 - **顾客端**支持商品搜索筛选、规格选择、购物袋与立即购买、优惠与会员试算、模拟付款、物流跟踪和晒图评价。
-- **管理端**支持商品与库存、分类与优惠券、订单发货、顾客与评价、邮件预览、经营报表和 CSV 导出。
+- **管理端**支持商品与库存、分类与优惠券、订单发货、顾客与评价、邮件发送记录与失败重发、经营报表和 CSV 导出。
 
-商城和后台支持同一浏览器分别登录，付款采用模拟流程，邮件默认在后台预览。
+商城和后台支持同一浏览器分别登录。付款与验收物流均采用课程模拟流程；前后台已移除站内邮件正文预览，保留邮件发送记录、投递状态查询及后台失败重发功能。本机开发与隔离测试默认使用 `MAIL_MODE=mock`（仅本地模拟落库，不外发），线上主站与备用站均已启用真实 SMTP 投递。
+
+## 在线部署与封版版本
+
+主站和备用站均部署了应用版本 `b257e49`。GitHub 与 Gitee 的 `main` 分支同步维护，单独更新文档不改变线上应用版本。
+
+- **主站（S3，HTTPS）**：[https://mall.luomuqaq.com](https://mall.luomuqaq.com)（管理后台：[https://mall.luomuqaq.com/admin](https://mall.luomuqaq.com/admin)）
+- **备用站（S1，HTTP 备用入口）**：[http://42.194.229.185:8787](http://42.194.229.185:8787)（管理后台：[http://42.194.229.185:8787/admin](http://42.194.229.185:8787/admin)）
+
+两站各自独立运行应用容器与 MySQL 数据库，账号、订单、库存、优惠券核销与上传文件均不互通；教师评审请使用主站入口及实验报告中提供的专用测试账号。
 
 ## 本地启动
 
@@ -57,7 +66,7 @@ pnpm start
 - `pnpm db:init` 可重复执行，保留已初始化的数据，开发模式可导入演示数据。已有库可执行 [订单提交表迁移](database/migrations/2026-12-11_order_submissions.sql)，历史订单无需回填。回滚应用时保留 `lm_order_submissions` 及去重记录。
 - 已有库升级历史品类归属：可执行 [分类快照迁移](database/migrations/2026-12-30_order_item_category_snapshots.sql)，或先 `pnpm db:init --schema-only` 再运行 `pnpm db:migrate:category-snapshots` 补录缺失的已付款订单明细（可重复执行，会输出补录与未归类数量）。回退应用时保留 `lm_order_item_category_snapshots` 与已写入快照，记录回退期间新付款明细，重新升级后再运行迁移补齐；详见 [五项修复交付与迁移回退说明](docs/five-fixes-delivery.md)。
 - 生产环境设置稳定的 `CHECKOUT_QUOTE_SECRET`。报价有效期由 `CHECKOUT_QUOTE_TTL_SECONDS` 控制，默认 600 秒。部署后遇到旧报价失效时，顾客可重新试算。
-- 本地邮件默认使用 `MAIL_MODE=mock` 预览。真实投递需设置 `MAIL_MODE=smtp` 和 `SMTP_*`。有反向代理时按部署配置 `APP_ORIGIN` 与 `TRUST_PROXY_HOPS`。
+- 本地开发与隔离测试默认使用 `MAIL_MODE=mock` 进行本地模拟记录（状态记为 `MOCKED`，不对外发信）。真实投递需设置 `MAIL_MODE=smtp` 和 `SMTP_*`（线上主站与备用站均已启用真实 SMTP 投递，付款、发货、确认收货三类通知在事务提交后投递，失败可在后台重发）。有反向代理时按部署配置 `APP_ORIGIN` 与 `TRUST_PROXY_HOPS`。
 
 ## 开发与验证
 
