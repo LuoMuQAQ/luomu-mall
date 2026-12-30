@@ -3,7 +3,7 @@ import type { ChangeEvent, DragEvent, FormEvent } from "react";
 import { ImagePlus, Plus, Search, Upload, X } from "lucide-react";
 import { useSearchParams } from "react-router";
 import { ProductPhoto } from "../../components/ProductPhoto";
-import { api, message, query, useAction, useResource } from "../../lib/api";
+import { api, ApiError, message, query, useAction, useResource } from "../../lib/api";
 import type { Page } from "../../lib/api";
 import { couponValue } from "../store/StoreUI";
 import {
@@ -29,6 +29,10 @@ interface Category {
   sortOrder: number;
   isActive: boolean | number;
   productCount: number;
+  archivedProductCount: number;
+  descendantCount: number;
+  canDelete: boolean;
+  deleteBlockedReason: string | null;
 }
 
 interface ProductRow {
@@ -115,9 +119,12 @@ type EditableSku = {
   isActive: boolean;
 };
 
+// 草稿键只在本页区分表单行，IP 备用站通过 HTTP 打开时也能新增规格。
+let nextSkuDraftKey = 0;
+
 function skuFields(sku?: Sku): EditableSku {
   return {
-    key: sku?.id ? String(sku.id) : crypto.randomUUID(),
+    key: sku?.id ? String(sku.id) : `draft-${++nextSkuDraftKey}`,
     id: sku?.id,
     skuCode: sku?.skuCode ?? "",
     specSummary: sku?.specSummary ?? "",
@@ -1106,13 +1113,9 @@ export function CategoriesPage() {
 
   function row(item: Category, depth: 0 | 1, childCount: number) {
     const parent = item.parentId ? all.find((entry) => entry.id === item.parentId) : undefined;
-    const grandChildren = childrenOf(item.id).length;
-    const deleteBlocker = [
-      item.productCount > 0 ? `有 ${number(item.productCount)} 件商品` : "",
-      grandChildren > 0 ? `含 ${number(grandChildren)} 个子分类` : "",
-    ]
-      .filter(Boolean)
-      .join("，");
+    const deleteBlocker = item.canDelete
+      ? ""
+      : item.deleteBlockedReason ?? "存在关联，不能删除";
     return [
       <span className={"adc-cat-cell" + (depth === 1 ? " is-child" : "")}>
         <button type="button" className="adc-cat-name" onClick={() => openEditor(item)}>
@@ -1160,21 +1163,29 @@ export function CategoriesPage() {
         <button
           type="button"
           className="adm-text-btn danger"
-          disabled={action.busy || Boolean(deleteBlocker)}
-          title={deleteBlocker ? `${deleteBlocker}，不能删除` : `删除分类「${item.name}」`}
+          disabled={action.busy || !item.canDelete}
+          title={deleteBlocker ? `${deleteBlocker}，不能删除；可先停用` : `删除分类「${item.name}」`}
           onClick={() => {
-            if (deleteBlocker) return;
+            if (!item.canDelete) return;
             if (window.confirm(`删除分类「${item.name}」？此操作不可撤销。`)) {
               void action.run(async () => {
-                await api(`/admin/categories/${item.id}`, { method: "DELETE" });
-                list.reload();
+                try {
+                  await api(`/admin/categories/${item.id}`, { method: "DELETE" });
+                } catch (error) {
+                  if (error instanceof ApiError && error.code === "CATEGORY_IN_USE") {
+                    await list.reload();
+                    throw new Error("分类已有关联，已刷新列表；可先停用该分类。");
+                  }
+                  throw error;
+                }
+                await list.reload();
               }, "分类已删除。");
             }
           }}
         >
           删除
         </button>
-        {deleteBlocker && <span className="adc-action-note">{deleteBlocker}，不可删除</span>}
+        {deleteBlocker && <span className="adc-action-note">{deleteBlocker}，不可删除，可停用</span>}
       </div>,
     ];
   }

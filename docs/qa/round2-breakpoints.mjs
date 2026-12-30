@@ -108,15 +108,15 @@ const ADMIN = {
   password: process.env.QA_ADMIN_PASSWORD ?? "LuoMu@Admin2026",
 };
 
-async function login(page, credentials) {
-  const status = await page.evaluate(async (creds) => {
-    const res = await fetch("/api/auth/login", {
+async function login(page, credentials, endpoint = "/api/auth/login") {
+  const status = await page.evaluate(async ({ creds, endpoint }) => {
+    const res = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(creds),
     });
     return res.status;
-  }, credentials);
+  }, { creds: credentials, endpoint });
   return status;
 }
 
@@ -221,7 +221,7 @@ try {
   });
   const adminPage = await adminContext.newPage();
   await adminPage.goto("/admin", { waitUntil: "networkidle" });
-  const adminStatus = await login(adminPage, ADMIN);
+  const adminStatus = await login(adminPage, ADMIN, "/api/admin/auth/login");
   console.log(`  · 管理员会话 ${adminStatus === 200 ? "已建立" : `登录失败 ${adminStatus}`}`);
 
   if (!process.env.QA_FIXED_ONLY) {

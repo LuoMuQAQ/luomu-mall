@@ -249,3 +249,19 @@ node docs/qa/round2-detail.mjs --out=docs/qa/artifacts/round6/demo/detail
 node docs/qa/round4-evidence.mjs --out=docs/qa/artifacts/round6/demo/evidence
 node docs/qa/round4-network.mjs --out=docs/qa/artifacts/round6/demo/network
 ```
+
+## 五项修复复验（2026-12-30）
+
+在隔离库 `luomu_mall_test`（集成测试）和 `luomu_mall_qa6`（浏览器回归，API `:3106` + 前端 `:5186`，`MAIL_MODE=mock`）上完成：
+
+| 检查 | 结果 |
+| --- | --- |
+| `pnpm typecheck` / `pnpm build` | 通过 |
+| `pnpm test:unit` | 60/60 通过 |
+| `pnpm test:integration` | 28/28 通过（含独立限流文件 `server/test/auth-rate-limit.integration.test.mjs`） |
+| `node docs/qa/browser-regression.mjs --out=docs/qa/artifacts/five-fixes/browser` | 29/29 场景通过（保留 23 项原场景 + 6 项标签页/分类后台场景） |
+| `node docs/qa/round4-purchase.mjs --out=docs/qa/artifacts/five-fixes/purchase` | 174/174 项通过（保留 138 项 + 36 项手机/桌面价格筛选断言） |
+| `git diff --check` | 通过（仅 Git CRLF 提示） |
+| 空库初始化 / 旧库升级 / 回退演练 | 见 `docs/qa/artifacts/five-fixes/db-*.log` 与 `docs/five-fixes-delivery.md` |
+
+新增分类快照迁移入口：`pnpm db:migrate:category-snapshots`（执行 `database/migrations/2026-12-30_order_item_category_snapshots.sql`，只补缺失快照并可重复执行）。

@@ -57,16 +57,16 @@ async function shot(page, name, clip) {
   console.log(`  · 截图 ${name}`);
 }
 
-async function apiLogin(page, creds) {
+async function apiLogin(page, creds, endpoint = "/api/auth/login") {
   for (let attempt = 1; attempt <= 10; attempt += 1) {
-    const status = await page.evaluate(async (payload) => {
-      const res = await fetch("/api/auth/login", {
+    const status = await page.evaluate(async ({ payload, endpoint }) => {
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
       return res.status;
-    }, creds);
+    }, { payload: creds, endpoint });
     if (status === 200) return 200;
     await page.waitForTimeout(status === 429 ? 10_000 : 2000 * attempt);
   }
@@ -222,7 +222,7 @@ try {
     });
     const adminPage = await adminContext.newPage();
     await adminPage.goto("/admin", { waitUntil: "networkidle" });
-    const adminStatus = await apiLogin(adminPage, ADMIN);
+    const adminStatus = await apiLogin(adminPage, ADMIN, "/api/admin/auth/login");
     let adminSurface = null;
     if (adminStatus === 200) {
       await adminPage.goto("/admin/products", { waitUntil: "networkidle" });

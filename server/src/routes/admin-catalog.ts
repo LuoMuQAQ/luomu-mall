@@ -253,10 +253,49 @@ adminCatalogRouter.delete("/products/:id", async (request, response) => {
   response.sendStatus(204);
 });
 
+export function isCategoryReferenceError(error: unknown) {
+  const code = error instanceof Error && "code" in error ? error.code : undefined;
+  return code === "ER_ROW_IS_REFERENCED" || code === "ER_ROW_IS_REFERENCED_2";
+}
+
+function categoryDeleteReasons(counts: { productCount: number; archivedProductCount: number; descendantCount: number }) {
+  const reasons: string[] = [];
+  if (counts.productCount > 0) reasons.push(`有 ${counts.productCount} 件商品`);
+  if (counts.archivedProductCount > 0) reasons.push(`有 ${counts.archivedProductCount} 件已移除商品`);
+  if (counts.descendantCount > 0) reasons.push(`含 ${counts.descendantCount} 个子分类`);
+  return reasons;
+}
+
 adminCatalogRouter.get("/categories", async (_request, response) => {
-  response.json(await rows(pool, `SELECT c.id, c.parent_id AS parentId, c.name, c.slug, c.sort_order AS sortOrder, c.is_active AS isActive,
-    (SELECT COUNT(*) FROM lm_products p WHERE p.category_id = c.id AND p.deleted_at IS NULL) AS productCount
-    FROM lm_categories c ORDER BY COALESCE(c.parent_id, c.id), c.parent_id IS NOT NULL, c.sort_order, c.id`));
+  const categories = await rows<{
+    id: number; parentId: number | null; name: string; slug: string; sortOrder: number;
+    isActive: number; productCount: number; archivedProductCount: number;
+  }>(pool, `SELECT c.id, c.parent_id AS parentId, c.name, c.slug, c.sort_order AS sortOrder, c.is_active AS isActive,
+    (SELECT COUNT(*) FROM lm_products p WHERE p.category_id = c.id AND p.deleted_at IS NULL) AS productCount,
+    (SELECT COUNT(*) FROM lm_products p WHERE p.category_id = c.id AND p.deleted_at IS NOT NULL) AS archivedProductCount
+    FROM lm_categories c ORDER BY COALESCE(c.parent_id, c.id), c.parent_id IS NOT NULL, c.sort_order, c.id`);
+  const descendantRows = await rows<{ id: number; descendantCount: number }>(pool, `WITH RECURSIVE tree AS (
+    SELECT id AS root_id, id AS child_id FROM lm_categories
+    UNION ALL
+    SELECT tree.root_id, child.id FROM tree JOIN lm_categories child ON child.parent_id = tree.child_id
+  ) SELECT root_id AS id, COUNT(*) - 1 AS descendantCount FROM tree GROUP BY root_id`);
+  const descendants = new Map(descendantRows.map((item) => [Number(item.id), Number(item.descendantCount)]));
+  response.json(categories.map((category) => {
+    const counts = {
+      productCount: Number(category.productCount),
+      archivedProductCount: Number(category.archivedProductCount),
+      descendantCount: descendants.get(Number(category.id)) ?? 0,
+    };
+    const reasons = categoryDeleteReasons(counts);
+    return {
+      ...category,
+      productCount: counts.productCount,
+      archivedProductCount: counts.archivedProductCount,
+      descendantCount: counts.descendantCount,
+      canDelete: reasons.length === 0,
+      deleteBlockedReason: reasons.length ? reasons.join("，") : null,
+    };
+  }));
 });
 adminCatalogRouter.post("/categories", async (request, response) => {
   response.status(201).json(await saveCategory(parse(categoryBody, request.body)));
@@ -267,10 +306,34 @@ adminCatalogRouter.put("/categories/:id", async (request, response) => {
 adminCatalogRouter.delete("/categories/:id", async (request, response) => {
   const id = parse(idParam, request.params.id);
   try {
-    const result = await write(pool, "DELETE FROM lm_categories WHERE id = ?", [id]);
-    if (!result.affectedRows) throw new AppError(404, "CATEGORY_NOT_FOUND", "分类不存在。");
+    await withTransaction(async (db) => {
+      const [category] = await rows(db, "SELECT id FROM lm_categories WHERE id = ? FOR UPDATE", [id]);
+      if (!category) throw new AppError(404, "CATEGORY_NOT_FOUND", "分类不存在。");
+      const [products] = await rows<{ productCount: number; archivedProductCount: number }>(db, `SELECT
+        (SELECT COUNT(*) FROM lm_products p WHERE p.category_id = ? AND p.deleted_at IS NULL) AS productCount,
+        (SELECT COUNT(*) FROM lm_products p WHERE p.category_id = ? AND p.deleted_at IS NOT NULL) AS archivedProductCount`,
+      [id, id]);
+      const [descendants] = await rows<{ total: number }>(db, `WITH RECURSIVE descendants AS (
+        SELECT id FROM lm_categories WHERE parent_id = ?
+        UNION ALL
+        SELECT child.id FROM lm_categories child JOIN descendants d ON child.parent_id = d.id
+      ) SELECT COUNT(*) AS total FROM descendants`, [id]);
+      const counts = {
+        productCount: Number(products.productCount),
+        archivedProductCount: Number(products.archivedProductCount),
+        descendantCount: Number(descendants.total),
+      };
+      const reasons = categoryDeleteReasons(counts);
+      if (reasons.length) {
+        throw new AppError(409, "CATEGORY_IN_USE", `${reasons.join("，")}，不能删除；可先停用。`);
+      }
+      const result = await write(db, "DELETE FROM lm_categories WHERE id = ?", [id]);
+      if (!result.affectedRows) throw new AppError(404, "CATEGORY_NOT_FOUND", "分类不存在。");
+    });
   } catch (error) {
-    if (hasMysqlCode(error, "ER_ROW_IS_REFERENCED_2")) throw new AppError(409, "CATEGORY_IN_USE", "分类仍有商品或子分类，可先停用。");
+    if (isCategoryReferenceError(error)) {
+      throw new AppError(409, "CATEGORY_IN_USE", "分类仍有商品或子分类，不能删除；可先停用。");
+    }
     throw error;
   }
   response.sendStatus(204);

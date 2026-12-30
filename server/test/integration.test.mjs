@@ -18,6 +18,9 @@ const address = {
   recipientName: "测试顾客", phone: "00000000000", province: "广东省", city: "广州市", district: "天河区", detail: "集成测试地址",
 };
 const buyers = [];
+const extraCategories = [];
+const extraProducts = [];
+const extraCoupons = [];
 const uploaded = [];
 const productImages = [];
 const couponCode = "FIX-" + key;
@@ -48,8 +51,8 @@ function addAddress(user, details = address) {
   return request("/addresses", { method: "POST", body: details, cookie: user.cookie, expect: 201 }).then(({ data }) => data);
 }
 
-async function signIn(email) {
-  const login = await request("/auth/login", { method: "POST", body: { email, password } });
+async function signIn(email, path = "/auth/login", cookie) {
+  const login = await request(path, { method: "POST", body: { email, password }, cookie });
   return { ...login.data, cookie: login.headers.get("set-cookie").split(";")[0], cookieHeader: login.headers.get("set-cookie") };
 }
 
@@ -112,7 +115,7 @@ before(async () => {
   const staffEmail = "staff@" + domain;
   await write(pool, "INSERT INTO lm_users (email, nickname, password_hash, role) VALUES (?, '订单管理员', ?, 'STAFF')",
     [staffEmail, await bcrypt.hash(password, 10)]);
-  staff = await signIn(staffEmail);
+  staff = await signIn(staffEmail, "/admin/auth/login");
 
   for (let index = 0; index < 7; index++) {
     const email = "buyer" + index + "@" + domain;
@@ -139,6 +142,14 @@ after(async () => {
     await write(pool, `DELETE FROM lm_orders WHERE user_id IN (${fixtureUsers})`, [emailPattern]);
     await write(pool, "DELETE FROM lm_users WHERE email LIKE ?", [emailPattern]);
     await write(pool, "DELETE FROM lm_coupons WHERE code IN (?, ?, ?, ?, ?, ?)", [couponCode, directCouponCode, submissionCouponCode, quoteCouponCode, quoteQuotaCouponCode, lookupCouponCode]);
+    for (const id of extraProducts) {
+      await write(pool, "DELETE FROM lm_product_skus WHERE product_id = ?", [id]);
+      await write(pool, "DELETE FROM lm_products WHERE id = ?", [id]);
+    }
+    for (const id of extraCoupons) await write(pool, "DELETE FROM lm_coupons WHERE id = ?", [id]);
+    for (const id of [...extraCategories].reverse()) {
+      await write(pool, "DELETE FROM lm_categories WHERE id = ?", [id]);
+    }
     if (categoryId) {
       await write(pool, "DELETE FROM lm_product_skus WHERE product_id IN (SELECT id FROM lm_products WHERE category_id IN (?, ?))", [categoryId, nestedCategory ?? categoryId]);
       await write(pool, "DELETE FROM lm_products WHERE category_id IN (?, ?)", [categoryId, nestedCategory ?? categoryId]);
@@ -170,7 +181,8 @@ test("注册、会话摘要、Cookie、安全角色校验与注销", async () =>
   const { data: me } = await request("/auth/me", { cookie: buyer.cookie });
   assert.equal(me.id, buyer.id);
   assert.equal(me.passwordHash, undefined);
-  await request("/admin/orders", { cookie: buyer.cookie, expect: 403 });
+  // 仅持有商城 Cookie 时，后台视为未登录。
+  await request("/admin/orders", { cookie: buyer.cookie, expect: 401 });
   await request("/admin/orders", { cookie: staff.cookie });
 
   const separateSession = await signIn(buyer.email);
@@ -178,6 +190,115 @@ test("注册、会话摘要、Cookie、安全角色校验与注销", async () =>
   await request("/auth/me", { cookie: separateSession.cookie, expect: 401 });
   const [remaining] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_user_sessions WHERE user_id = ?", [buyer.id]);
   assert.equal(remaining.total, 1);
+});
+
+test("同一浏览器的商城和后台独立登录、拒绝串用、分别退出", async () => {
+  const customer = buyers[0];
+  const admin = await signIn(staff.email, "/admin/auth/login", customer.cookie);
+  assert.match(admin.cookieHeader, /^lm_admin_session=.+; Path=\/api\/admin;/);
+  assert.match(admin.cookieHeader, /HttpOnly/);
+  assert.equal((await request("/auth/me", { cookie: customer.cookie })).data.id, customer.id);
+
+  const buyer = await signIn(buyers[1].email, "/auth/login", admin.cookie);
+  assert.match(buyer.cookie, /^lm_session=/);
+  const cookie = buyer.cookie + "; " + admin.cookie;
+  const wrong = await request("/admin/auth/login", {
+    method: "POST", body: { email: customer.email, password }, cookie, expect: 403,
+  });
+  assert.equal(wrong.headers.has("set-cookie"), false);
+  assert.equal((await request("/auth/me", { cookie })).data.id, buyer.id);
+  assert.equal((await request("/admin/auth/me", { cookie })).data.id, staff.id);
+  await request("/admin/orders", { cookie });
+  await request("/cart", { cookie });
+  await request("/auth/me", { cookie: admin.cookie.replace("lm_admin_session=", "lm_session="), expect: 401 });
+  await request("/admin/orders", { cookie: buyer.cookie.replace("lm_session=", "lm_admin_session="), expect: 401 });
+
+  const signout = await request("/admin/auth/logout", { method: "POST", cookie, expect: 204 });
+  assert.match(signout.headers.get("set-cookie"), /^lm_admin_session=; Path=\/api\/admin;/);
+  await request("/admin/auth/me", { cookie, expect: 401 });
+  assert.equal((await request("/auth/me", { cookie })).data.id, buyer.id);
+  const pair = staff.cookie + "; " + buyer.cookie;
+  await request("/auth/logout", { method: "POST", cookie: pair, expect: 204 });
+  await request("/auth/me", { cookie: pair, expect: 401 });
+  assert.equal((await request("/admin/auth/me", { cookie: pair })).data.id, staff.id);
+});
+
+test("资料与密码修改校验预期顾客 ID，旧标签页不得写入新账号", async () => {
+  async function temporaryCustomer(label) {
+    const email = `profile-${label}-${key}@${domain}`;
+    const account = await write(pool, "INSERT INTO lm_users (email, nickname, password_hash) VALUES (?, ?, ?)",
+      [email, `临时顾客 ${label}`, await bcrypt.hash(password, 10)]);
+    const token = randomBytes(32).toString("hex");
+    await write(pool, "INSERT INTO lm_user_sessions (user_id, token_hash, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 DAY))",
+      [account.insertId, createHash("sha256").update(token).digest("hex")]);
+    return { id: account.insertId, email, nickname: `临时顾客 ${label}`, cookie: `lm_session=${token}` };
+  }
+  const a = await temporaryCustomer("A");
+  const b = await temporaryCustomer("B");
+  const nicknameA = async () => (await rows(pool, "SELECT nickname FROM lm_users WHERE id = ?", [a.id]))[0].nickname;
+  const nicknameB = async () => (await rows(pool, "SELECT nickname FROM lm_users WHERE id = ?", [b.id]))[0].nickname;
+
+  const saved = await request("/auth/profile", {
+    method: "PATCH", cookie: a.cookie, body: { expectedUserId: a.id, nickname: "甲已保存" },
+  });
+  assert.equal(saved.data.id, a.id);
+  assert.equal(await nicknameA(), "甲已保存");
+  assert.equal(await nicknameB(), "临时顾客 B");
+
+  // B 的标签页拿着打开表单时的 A ID 提交：绝不写 B，也不写 A。
+  const conflict = await request("/auth/profile", {
+    method: "PATCH", cookie: b.cookie, expect: 409,
+    body: { expectedUserId: a.id, nickname: "旧表单不应写入" },
+  });
+  assert.equal(conflict.data.code, "ACCOUNT_CHANGED");
+  assert.equal(await nicknameA(), "甲已保存");
+  assert.equal(await nicknameB(), "临时顾客 B");
+
+  // 反向错配同样拒绝，且不改变任何一方。
+  const reverse = await request("/auth/profile", {
+    method: "PATCH", cookie: a.cookie, expect: 409,
+    body: { expectedUserId: b.id, nickname: "反向错配" },
+  });
+  assert.equal(reverse.data.code, "ACCOUNT_CHANGED");
+  assert.equal(await nicknameA(), "甲已保存");
+  assert.equal(await nicknameB(), "临时顾客 B");
+
+  // 缺少预期 ID 的旧表单要求刷新，不执行写入。
+  const missing = await request("/auth/profile", {
+    method: "PATCH", cookie: b.cookie, expect: 409,
+    body: { nickname: "缺少标识" },
+  });
+  assert.equal(missing.data.code, "PROFILE_REFRESH_REQUIRED");
+  assert.equal(await nicknameB(), "临时顾客 B");
+
+  // 未登录仍返回 401，即使请求里带了某个顾客 ID。
+  await request("/auth/profile", {
+    method: "PATCH", expect: 401, body: { expectedUserId: a.id, nickname: "未登录" },
+  });
+  assert.equal(await nicknameA(), "甲已保存");
+
+  const [beforeA] = await rows(pool, "SELECT password_hash AS hash FROM lm_users WHERE id = ?", [a.id]);
+  const [beforeB] = await rows(pool, "SELECT password_hash AS hash FROM lm_users WHERE id = ?", [b.id]);
+  const badPassword = await request("/auth/profile", {
+    method: "PATCH", cookie: b.cookie, expect: 409,
+    body: { expectedUserId: a.id, currentPassword: password, newPassword: "NewPassword2026" },
+  });
+  assert.equal(badPassword.data.code, "ACCOUNT_CHANGED");
+  const [afterA] = await rows(pool, "SELECT password_hash AS hash FROM lm_users WHERE id = ?", [a.id]);
+  const [afterB] = await rows(pool, "SELECT password_hash AS hash FROM lm_users WHERE id = ?", [b.id]);
+  assert.equal(afterA.hash, beforeA.hash);
+  assert.equal(afterB.hash, beforeB.hash);
+  const [sessionsB] = await rows(pool, "SELECT COUNT(*) AS total FROM lm_user_sessions WHERE user_id = ?", [b.id]);
+  assert.equal(sessionsB.total, 1);
+
+  const changed = await request("/auth/profile", {
+    method: "PATCH", cookie: b.cookie,
+    body: { expectedUserId: b.id, currentPassword: password, newPassword: "NewPassword2026" },
+  });
+  assert.equal(changed.data.id, b.id);
+  const [afterChange] = await rows(pool, "SELECT password_hash AS hash FROM lm_users WHERE id = ?", [b.id]);
+  assert.equal(await bcrypt.compare("NewPassword2026", afterChange.hash), true);
+  assert.equal(await bcrypt.compare(password, afterChange.hash), false);
 });
 
 test("商品分类、分页、价格排序、搜索与访客浏览日志", async () => {
@@ -324,6 +445,102 @@ test("到期订单与付款并发时只回退一次库存和券", async () => {
   assert.equal(logs.total, 1);
 });
 
+test("分类能否删除与数据库约束一致：空分类 204，已移除商品/子分类/新关联均 409", async () => {
+  const cookie = staff.cookie;
+  async function createCategory(name, slug, parentId = null, isActive = true) {
+    const { data } = await request("/admin/categories", {
+      method: "POST", cookie, expect: 201,
+      body: { name, slug: slug + "-" + key, parentId, sortOrder: 0, isActive },
+    });
+    extraCategories.push(data.id);
+    return data;
+  }
+  async function createProduct(name, categoryId, code) {
+    const { data } = await request("/admin/products", {
+      method: "POST", cookie, expect: 201,
+      body: {
+        spuCode: code + "-" + key, categoryId, title: name, subtitle: null, brand: "落木",
+        description: "分类删除测试样本", status: "ON_SALE", coverUrl: null, gallery: [],
+        skus: [{
+          skuCode: code + "-S-" + key, specSummary: "默认", specs: { 颜色: "灰" },
+          priceCents: 1000, originalPriceCents: null, costCents: 500, stock: 3,
+          lowStockThreshold: 1, isActive: true,
+        }],
+      },
+    });
+    extraProducts.push(data.id);
+    return data;
+  }
+  const listCategories = async () => (await request("/admin/categories", { cookie })).data;
+
+  // 完全无关联的空分类可以删除；重复删除返回 404。
+  const empty = await createCategory("空分类", "empty");
+  await request(`/admin/categories/${empty.id}`, { method: "DELETE", cookie, expect: 204 });
+  await request(`/admin/categories/${empty.id}`, { method: "DELETE", cookie, expect: 404 });
+
+  // 含在售商品时不可删。
+  const activeCategory = await createCategory("有在售商品分类", "active-products");
+  const activeProduct = await createProduct("分类在售商品", activeCategory.id, "CAT-ACTIVE");
+  const blockedActive = await request(`/admin/categories/${activeCategory.id}`, { method: "DELETE", cookie, expect: 409 });
+  assert.equal(blockedActive.data.code, "CATEGORY_IN_USE");
+  assert.ok((await request(`/admin/products/${activeProduct.id}`, { cookie })).data.id);
+
+  // 移除最后一件可见商品后：商品数显示 0，但已移除商品仍持有外键，不可删且不能再返回 500。
+  await request(`/admin/products/${activeProduct.id}`, { method: "DELETE", cookie, expect: 204 });
+  const blockedArchived = await request(`/admin/categories/${activeCategory.id}`, { method: "DELETE", cookie, expect: 409 });
+  assert.equal(blockedArchived.data.code, "CATEGORY_IN_USE");
+  const archivedRow = (await listCategories()).find((item) => item.id === activeCategory.id);
+  assert.equal(archivedRow.productCount, 0);
+  assert.equal(archivedRow.archivedProductCount, 1);
+  assert.equal(archivedRow.canDelete, false);
+  assert.match(archivedRow.deleteBlockedReason, /1 件已移除商品/);
+  const [stillThere] = await rows(pool, `SELECT COUNT(*) AS total FROM lm_categories WHERE id = ?
+    AND EXISTS (SELECT 1 FROM lm_products WHERE id = ? AND category_id = ?)`, [activeCategory.id, activeProduct.id, activeCategory.id]);
+  assert.equal(stillThere.total, 1);
+
+  // 含启用/停用子分类均不可删除，原因指向子分类。
+  const parent = await createCategory("有子分类的父级", "parent");
+  const activeChild = await createCategory("启用子分类", "child-active", parent.id, true);
+  const inactiveChild = await createCategory("停用子分类", "child-inactive", parent.id, false);
+  const parentRow = (await listCategories()).find((item) => item.id === parent.id);
+  assert.equal(parentRow.canDelete, false);
+  assert.match(parentRow.deleteBlockedReason, /2 个子分类/);
+  const blockedParent = await request(`/admin/categories/${parent.id}`, { method: "DELETE", cookie, expect: 409 });
+  assert.equal(blockedParent.data.code, "CATEGORY_IN_USE");
+  for (const childId of [activeChild.id, inactiveChild.id]) {
+    await request(`/admin/categories/${childId}`, { method: "DELETE", cookie, expect: 204 });
+  }
+  await request(`/admin/categories/${parent.id}`, { method: "DELETE", cookie, expect: 204 });
+
+  // 列表加载时为空分类，随后新建关联，再删除必须以实际约束为准返回 409。
+  const stale = await createCategory("列表后新建关联", "stale");
+  const staleRow = (await listCategories()).find((item) => item.id === stale.id);
+  assert.equal(staleRow.canDelete, true);
+  const lateProduct = await createProduct("列表后新增商品", stale.id, "CAT-LATE");
+  const lateBlocked = await request(`/admin/categories/${stale.id}`, { method: "DELETE", cookie, expect: 409 });
+  assert.equal(lateBlocked.data.code, "CATEGORY_IN_USE");
+  const staleAfter = (await listCategories()).find((item) => item.id === stale.id);
+  assert.equal(staleAfter.productCount, 1);
+  assert.equal(staleAfter.canDelete, false);
+  assert.equal((await request(`/admin/products/${lateProduct.id}`, { cookie })).data.categoryId, stale.id);
+
+  // 空分类与含可见商品的分类列表显示。
+  const emptyForList = await createCategory("待删空分类", "empty-list");
+  const emptyRow = (await listCategories()).find((item) => item.id === emptyForList.id);
+  assert.equal(emptyRow.productCount, 0);
+  assert.equal(emptyRow.archivedProductCount, 0);
+  assert.equal(emptyRow.canDelete, true);
+  assert.equal(emptyRow.deleteBlockedReason, null);
+  await request(`/admin/categories/${emptyForList.id}`, { method: "DELETE", cookie, expect: 204 });
+
+  const visibleCategory = await createCategory("列表商品数分类", "visible-count");
+  await createProduct("列表可见商品", visibleCategory.id, "CAT-VISIBLE");
+  const visibleRow = (await listCategories()).find((item) => item.id === visibleCategory.id);
+  assert.equal(visibleRow.productCount, 1);
+  assert.equal(visibleRow.canDelete, false);
+  assert.match(visibleRow.deleteBlockedReason, /1 件商品/);
+});
+
 test("管理端商品建档、图片和多规格编辑保留订单快照", async () => {
   const { data: child } = await request("/admin/categories", { method: "POST", cookie: staff.cookie, expect: 201,
     body: { name: "测试子分类", slug: "nested-" + key, parentId: categoryId, sortOrder: 0, isActive: true } });
@@ -387,6 +604,185 @@ test("按日报表、品类与订单实付对账，CSV 下载保留表头和 BOM
     if (header === "成交") assert.ok(bytes.includes(Buffer.from("实付金额")));
     else assert.ok(bytes.includes(Buffer.from(header)));
   }
+});
+
+test("历史品类贡献按付款时快照固定，不受换类、改名、重复付款与缺失快照影响", async () => {
+  const historyEmail = `history-snap-${key}@${domain}`;
+  const account = await write(pool, "INSERT INTO lm_users (email, nickname, password_hash) VALUES (?, '历史品类临时顾客', ?)",
+    [historyEmail, await bcrypt.hash(password, 10)]);
+  const token = randomBytes(32).toString("hex");
+  await write(pool, "INSERT INTO lm_user_sessions (user_id, token_hash, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 DAY))",
+    [account.insertId, createHash("sha256").update(token).digest("hex")]);
+  const buyer = { id: account.insertId, cookie: `lm_session=${token}` };
+  const savedAddress = await addAddress(buyer);
+  buyer.addressId = savedAddress.id;
+  const cookie = staff.cookie;
+  const shopDay = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format();
+  const range = `?from=${shopDay}&to=${shopDay}`;
+  const reportFor = async () => (await request("/admin/analytics" + range, { cookie })).data;
+
+  async function category(name, slugSuffix, parentId = null) {
+    const result = await write(pool, "INSERT INTO lm_categories (name, slug, parent_id) VALUES (?, ?, ?)",
+      [name, slugSuffix + "-" + key, parentId]);
+    extraCategories.push(result.insertId);
+    return result.insertId;
+  }
+  async function product(code, categoryId, priceCents) {
+    const record = await write(pool, `INSERT INTO lm_products (category_id, spu_code, title, brand, description, status)
+      VALUES (?, ?, ?, '落木测试', '历史品类快照样本', 'ON_SALE')`, [categoryId, code + "-" + key, "历史品类商品 " + code]);
+    extraProducts.push(record.insertId);
+    const sku = await write(pool, `INSERT INTO lm_product_skus
+      (product_id, sku_code, spec_json, spec_summary, price_cents, cost_cents, stock)
+      VALUES (?, ?, JSON_OBJECT('颜色', '灰'), '灰', ?, 1000, 50)`, [record.insertId, code + "-S-" + key, priceCents]);
+    return { productId: record.insertId, skuId: sku.insertId, priceCents };
+  }
+  async function payCart(skuId, extra = {}) {
+    const item = await addCart(buyer, skuId, 1);
+    const { data: order } = await checkout(buyer, item.id, extra);
+    await request(`/orders/${order.orderNo}/pay`, { method: "POST", cookie: buyer.cookie });
+    return order;
+  }
+  const findCategory = (report, id) => report.categories.find((item) => Number(item.categoryId) === Number(id));
+
+  // 1) 甲类付款 329 元后移到乙类：原期间甲类仍 329 元、乙类 0；新付款才归乙类。
+  const catA = await category("历史甲类", "hist-a");
+  const catB = await category("历史乙类", "hist-b");
+  const itemA = await product("HIST-A", catA, 32900);
+  const firstOrder = await payCart(itemA.skuId);
+  await write(pool, "UPDATE lm_products SET category_id = ? WHERE id = ?", [catB, itemA.productId]);
+  let report = await reportFor();
+  assert.equal(findCategory(report, catA)?.gmvCents, 32900);
+  assert.equal(findCategory(report, catB)?.gmvCents ?? 0, 0);
+  assert.equal(report.categories.reduce((sum, row) => sum + row.gmvCents, 0), report.overview.gmvCents);
+
+  await payCart(itemA.skuId);
+  report = await reportFor();
+  assert.equal(findCategory(report, catA)?.gmvCents, 32900);
+  assert.equal(findCategory(report, catB)?.gmvCents, 32900);
+
+  // 2) 下单未付期间换类，以付款时所属分类为准。
+  const itemPending = await product("HIST-PENDING", catA, 11000);
+  const pendingCart = await addCart(buyer, itemPending.skuId, 1);
+  const { data: pendingOrder } = await checkout(buyer, pendingCart.id);
+  await write(pool, "UPDATE lm_products SET category_id = ? WHERE id = ?", [catB, itemPending.productId]);
+  await request(`/orders/${pendingOrder.orderNo}/pay`, { method: "POST", cookie: buyer.cookie });
+  report = await reportFor();
+  assert.equal(findCategory(report, catA)?.gmvCents, 32900);
+  assert.equal(findCategory(report, catB)?.gmvCents, 32900 + 11000);
+
+  // 3) 父级改名后仍显示付款时的父级分类名称。
+  const oldParentName = "历史父类旧名";
+  const parentId = await category(oldParentName, "hist-parent");
+  const childId = await category("历史子类", "hist-child", parentId);
+  const itemChild = await product("HIST-CHILD", childId, 5000);
+  await payCart(itemChild.skuId);
+  await write(pool, "UPDATE lm_categories SET name = ? WHERE id = ?", ["历史父类新名", parentId]);
+  report = await reportFor();
+  const renamedRow = findCategory(report, parentId);
+  assert.equal(renamedRow?.name, oldParentName);
+  assert.equal(renamedRow?.gmvCents, 5000);
+  assert.equal(report.categories.some((row) => Number(row.categoryId) === parentId && row.name === "历史父类新名"), false);
+
+  // 4) 多品类折扣单：原有逐分分摊不变，分类之和等于订单实付。
+  const catE = await category("历史折扣类一", "hist-e");
+  const catF = await category("历史折扣类二", "hist-f");
+  const itemE = await product("HIST-E", catE, 20000);
+  const itemF = await product("HIST-F", catF, 15000);
+  const couponCode = "HISTS-" + key;
+  const coupon = await write(pool, `INSERT INTO lm_coupons
+    (code, title, discount_type, discount_value, min_order_cents, total_quota, starts_at, ends_at)
+    VALUES (?, '历史快照测试券', 'FIXED', 5000, 0, 5, NOW() - INTERVAL 1 DAY, NOW() + INTERVAL 1 DAY)`, [couponCode]);
+  extraCoupons.push(coupon.insertId);
+  const cartE = await addCart(buyer, itemE.skuId, 1);
+  const cartF = await addCart(buyer, itemF.skuId, 1);
+  const { data: discounted } = await request("/orders", {
+    method: "POST", cookie: buyer.cookie, expect: 201,
+    body: { addressId: buyer.addressId, cartItemIds: [cartE.id, cartF.id], couponCode },
+  });
+  await request(`/orders/${discounted.orderNo}/pay`, { method: "POST", cookie: buyer.cookie });
+  const orderItems = await rows(pool, `SELECT id, subtotal_cents AS subtotalCents FROM lm_order_items
+    WHERE order_id = ? ORDER BY id`, [discounted.id]);
+  const lineTotal = orderItems.reduce((sum, item) => sum + item.subtotalCents, 0);
+  let cumulative = 0;
+  const expected = new Map([[catE, 0], [catF, 0]]);
+  for (const [index, item] of orderItems.entries()) {
+    cumulative += item.subtotalCents;
+    const revenue = Math.floor(discounted.payableAmountCents * cumulative / lineTotal)
+      - Math.floor(discounted.payableAmountCents * (cumulative - item.subtotalCents) / lineTotal);
+    const categoryId = index === 0 ? catE : catF;
+    expected.set(categoryId, expected.get(categoryId) + revenue);
+  }
+  report = await reportFor();
+  assert.equal(findCategory(report, catE)?.gmvCents, expected.get(catE));
+  assert.equal(findCategory(report, catF)?.gmvCents, expected.get(catF));
+  assert.equal(expected.get(catE) + expected.get(catF), discounted.payableAmountCents);
+
+  // 5) 重复付款不覆盖快照。
+  const [snapBefore] = await rows(pool, `SELECT COUNT(*) AS total FROM lm_order_item_category_snapshots s
+    JOIN lm_order_items i ON i.id = s.order_item_id WHERE i.order_id = ?`, [firstOrder.id]);
+  const [sourceBefore] = await rows(pool, `SELECT s.category_id AS categoryId, s.category_name AS name, s.category_source AS source
+    FROM lm_order_item_category_snapshots s JOIN lm_order_items i ON i.id = s.order_item_id WHERE i.order_id = ?`, [firstOrder.id]);
+  await request(`/orders/${firstOrder.orderNo}/pay`, { method: "POST", cookie: buyer.cookie });
+  await request(`/orders/${firstOrder.orderNo}/pay`, { method: "POST", cookie: buyer.cookie });
+  const [snapAfter] = await rows(pool, `SELECT COUNT(*) AS total FROM lm_order_item_category_snapshots s
+    JOIN lm_order_items i ON i.id = s.order_item_id WHERE i.order_id = ?`, [firstOrder.id]);
+  const [sourceAfter] = await rows(pool, `SELECT s.category_id AS categoryId, s.category_name AS name, s.category_source AS source
+    FROM lm_order_item_category_snapshots s JOIN lm_order_items i ON i.id = s.order_item_id WHERE i.order_id = ?`, [firstOrder.id]);
+  assert.equal(snapAfter.total, snapBefore.total);
+  assert.equal(snapAfter.total, 1);
+  assert.deepEqual(sourceAfter, { ...sourceBefore, categoryId: Number(sourceBefore.categoryId) });
+  assert.deepEqual([Number(sourceAfter.categoryId), sourceAfter.name, sourceAfter.source], [catA, "历史甲类", "PAYMENT"]);
+
+  // 6) 同名不同 ID 不合并；同一 ID 改名后保留两条历史名称，页面键也不相同。
+  const sameNameA = await category("历史同名类", "hist-same-a");
+  const sameNameB = await category("历史同名类", "hist-same-b");
+  await payCart((await product("HIST-SAMEA", sameNameA, 1000)).skuId);
+  await payCart((await product("HIST-SAMEB", sameNameB, 1000)).skuId);
+  const renamedCategory = await category("历史待改名类", "hist-renamed");
+  const renamedProduct = await product("HIST-RENAMED", renamedCategory, 1000);
+  await payCart(renamedProduct.skuId);
+  await write(pool, "UPDATE lm_categories SET name = ? WHERE id = ?", ["历史改名后类", renamedCategory]);
+  await payCart(renamedProduct.skuId);
+  report = await reportFor();
+  const sameRows = report.categories.filter((row) => row.name === "历史同名类");
+  assert.equal(sameRows.length, 2);
+  assert.deepEqual(sameRows.map((row) => Number(row.categoryId)).sort((a, b) => a - b), [sameNameA, sameNameB].sort((a, b) => a - b));
+  assert.ok(sameRows.every((row) => row.gmvCents === 1000));
+  const renamedRows = report.categories.filter((row) => Number(row.categoryId) === renamedCategory);
+  assert.deepEqual(renamedRows.map((row) => row.name).sort(), ["历史改名后类", "历史待改名类"].sort());
+  assert.ok(renamedRows.every((row) => row.gmvCents === 1000));
+
+  // 7) 缺少快照的实付金额仍计入总额，并以独立可识别项呈现，不按当前分类回填。
+  const catMissing = await category("历史缺快照类", "hist-missing");
+  const itemMissing = await product("HIST-MISSING", catMissing, 7000);
+  await payCart(itemMissing.skuId);
+  await write(pool, `DELETE s FROM lm_order_item_category_snapshots s JOIN lm_order_items i ON i.id = s.order_item_id
+    WHERE i.product_id = ?`, [itemMissing.productId]);
+  report = await reportFor();
+  assert.equal(findCategory(report, catMissing)?.gmvCents ?? 0, 0);
+  const missingRows = report.categories.filter((row) => row.name === "缺少分类快照");
+  assert.equal(missingRows.length, 1);
+  assert.equal(missingRows[0].categoryId, null);
+  assert.equal(missingRows[0].gmvCents, 7000);
+  assert.equal(missingRows[0].missingSnapshotGmvCents, 7000);
+  assert.equal(report.categoryBasis.missingSnapshotGmvCents, 7000);
+  assert.equal(report.categories.reduce((sum, row) => sum + row.gmvCents, 0), report.overview.gmvCents);
+
+  // 页面 API 与 CSV 使用同一份快照分类数据，估算/未归类/缺快照口径明确。
+  const csvResponse = await fetch(base + "/admin/analytics/export.csv" + range, { headers: { Cookie: cookie } });
+  const csv = await csvResponse.text();
+  assert.equal(csvResponse.status, 200);
+  assert.ok(csv.includes("分类来源"));
+  assert.ok(csv.includes("其中估算金额（分）"));
+  assert.ok(csv.includes(`"汇总","${shopDay} 至 ${shopDay}","${report.overview.gmvCents}","${report.overview.paidOrders}"`));
+  for (const row of report.categories) {
+    assert.ok(csv.includes(`"分类","${row.name}","${row.gmvCents}"`), `CSV 缺少分类 ${row.name}`);
+  }
+  assert.ok(csv.includes('"口径"'));
+  assert.ok(csv.includes("迁移估算") && csv.includes("缺少快照 7000 分（1 项）"));
+  assert.equal(report.categories.reduce((sum, row) => sum + row.gmvCents, 0), report.overview.gmvCents);
 });
 
 test("P1-1 回归：后台订单发货与商品编辑严格绑定当前记录", async () => {
@@ -1341,18 +1737,4 @@ test("R5-2 同 SKU 同价改规格/标题使旧报价失效，规格键顺序不
   });
   assert.equal(legacy.data.status, "PENDING_PAYMENT");
   assert.equal(await stock(sku), 7);
-});
-
-test("连续失败的登录请求被限流", async () => {
-  let refused = false;
-  for (let index = 0; index < 11; index++) {
-    const { status, headers } = await request("/auth/login", { method: "POST", body: { email: "missing@" + domain, password }, expect: null });
-    if (status === 429) {
-      assert.ok(Number(headers.get("retry-after")) >= 1);
-      refused = true;
-      break;
-    }
-    assert.equal(status, 401);
-  }
-  assert.equal(refused, true);
 });

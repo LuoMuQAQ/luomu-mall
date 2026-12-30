@@ -42,18 +42,29 @@ function readableError(error: string) {
 }
 
 function PriceForm({
+  id,
   min,
   max,
   apply,
+  onDraftChange,
+  hideSubmit = false,
+  dirtyHint = "输入尚未生效，点「筛选」应用",
 }: {
+  id: string;
   min: string;
   max: string;
   apply: (min: string, max: string) => void;
+  onDraftChange?: (dirty: boolean) => void;
+  hideSubmit?: boolean;
+  dirtyHint?: string;
 }) {
   const [error, setError] = useState("");
   const [low, setLow] = useState(min);
   const [high, setHigh] = useState(max);
   const dirty = low.trim() !== min || high.trim() !== max;
+  useEffect(() => {
+    onDraftChange?.(dirty);
+  }, [dirty, onDraftChange]);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const nextLow = low.trim();
@@ -63,7 +74,7 @@ function PriceForm({
     if (!problem) apply(nextLow, nextHigh);
   }
   return (
-    <form onSubmit={submit} className="lm-price-form cat-price-form">
+    <form id={id} onSubmit={submit} className="lm-price-form cat-price-form">
       <span className="lm-filter-label cat-price-label">价格（元）</span>
       <input
         name="min"
@@ -92,10 +103,12 @@ function PriceForm({
           setError("");
         }}
       />
-      <button type="submit" className="lm-btn compact" data-dirty={dirty ? "true" : undefined}>
-        筛选
-      </button>
-      {dirty && !error && <span className="lm-price-dirty">输入尚未生效，点「筛选」应用</span>}
+      {!hideSubmit && (
+        <button type="submit" className="lm-btn compact" data-dirty={dirty ? "true" : undefined}>
+          筛选
+        </button>
+      )}
+      {dirty && !error && <span className="lm-price-dirty">{dirtyHint}</span>}
       <Feedback error={error} />
     </form>
   );
@@ -116,7 +129,7 @@ function CategoryTabs({
   const subCategories = topId === undefined ? [] : categories.filter(({ parentId }) => parentId === topId);
   return (
     <div className="cat-tabs-block">
-      <div className="cat-tabs" role="group" aria-label="一级分类">
+      <div className="cat-tabs" role="group" aria-label="商品分类">
         <button
           type="button"
           className="cat-tab"
@@ -138,7 +151,7 @@ function CategoryTabs({
         ))}
       </div>
       {topId !== undefined && subCategories.length > 0 && (
-        <div className="cat-tabs cat-tabs-sub" role="group" aria-label="二级分类">
+        <div className="cat-tabs cat-tabs-sub" role="group" aria-label="商品子分类">
           <span className="cat-tabs-label" aria-hidden="true">
             子类
           </span>
@@ -167,40 +180,19 @@ function CategoryTabs({
   );
 }
 
-function FilterFields({
-  categories,
-  categoryId,
-  topId,
-  update,
-  min,
-  max,
-  apply,
-}: {
-  categories: Category[];
-  categoryId: number | undefined;
-  topId: number | undefined;
-  update: (values: Record<string, string | undefined>) => void;
-  min: string;
-  max: string;
-  apply: (min: string, max: string) => void;
-}) {
-  return (
-    <>
-      <CategoryTabs categories={categories} categoryId={categoryId} topId={topId} update={update} />
-      <PriceForm key={JSON.stringify([min, max])} min={min} max={max} apply={apply} />
-    </>
-  );
-}
-
 function FilterDrawer({
   open,
   onClose,
   count,
+  dirty,
+  formId,
   children,
 }: {
   open: boolean;
   onClose: () => void;
   count: number | undefined;
+  dirty: boolean;
+  formId: string;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -222,7 +214,7 @@ function FilterDrawer({
     <dialog
       ref={ref}
       className="cat-drawer"
-      aria-label="筛选与排序"
+      aria-label="价格筛选"
       onCancel={(event) => {
         event.preventDefault();
         onClose();
@@ -234,16 +226,22 @@ function FilterDrawer({
       {open && (
         <div className="cat-drawer-panel">
           <header className="cat-drawer-head">
-            <h2>筛选商品</h2>
+            <h2>价格筛选</h2>
             <button type="button" className="lm-icon-btn" aria-label="关闭筛选" onClick={onClose}>
               <X size={19} aria-hidden="true" />
             </button>
           </header>
           <div className="cat-drawer-body">{children}</div>
           <div className="cat-drawer-foot">
-            <button type="button" className="lm-btn primary" onClick={onClose}>
-              查看{typeof count === "number" ? ` ${number(count)} ` : ""}件商品
-            </button>
+            {dirty ? (
+              <button type="submit" form={formId} className="lm-btn primary">
+                应用并查看
+              </button>
+            ) : (
+              <button type="button" className="lm-btn primary" onClick={onClose}>
+                查看{typeof count === "number" ? ` ${number(count)} ` : ""}件商品
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -317,6 +315,7 @@ export function ProductsPage() {
   const [params, setParams] = useSearchParams();
   const { categories, categoryResource } = useStore();
   const [filterOpen, setFilterOpen] = useState(false);
+  const [drawerDirty, setDrawerDirty] = useState(false);
   const keyword = params.get("keyword")?.trim().slice(0, 160) || "";
   const topic = params.get("topic") === "desk" ? "desk" : undefined;
   const rawCategoryId = Number(params.get("categoryId"));
@@ -426,16 +425,33 @@ export function ProductsPage() {
     if (activeCategory?.parentId) update({ categoryId: String(activeCategory.parentId) });
     else update({ categoryId: undefined });
   }
+  function closeFilter() {
+    setFilterOpen(false);
+    setDrawerDirty(false);
+  }
 
-  const filterFields = (
-    <FilterFields
-      categories={categories}
-      categoryId={categoryId}
-      topId={topId}
-      update={update}
+  const desktopPriceForm = (
+    <PriceForm
+      key={`desktop-${JSON.stringify([min, max])}`}
+      id="catalog-desktop-price-form"
       min={min}
       max={max}
       apply={(minPrice, maxPrice) => update({ minPrice, maxPrice })}
+    />
+  );
+  const drawerPriceForm = (
+    <PriceForm
+      key={`drawer-${JSON.stringify([min, max])}`}
+      id="catalog-drawer-price-form"
+      min={min}
+      max={max}
+      apply={(minPrice, maxPrice) => {
+        update({ minPrice, maxPrice });
+        closeFilter();
+      }}
+      onDraftChange={setDrawerDirty}
+      hideSubmit
+      dirtyHint="输入尚未生效，点下方「应用并查看」"
     />
   );
 
@@ -488,17 +504,20 @@ export function ProductsPage() {
       <section className="cat-toolbar" aria-label="筛选与排序">
         <ResourceState {...categoryResource} retry={categoryResource.reload} />
         <div className="cat-bar">
-          {filterFields}
+          <CategoryTabs categories={categories} categoryId={categoryId} topId={topId} update={update} />
+          {desktopPriceForm}
           <button
             type="button"
             className="cat-filter-trigger"
             aria-haspopup="dialog"
             aria-expanded={filterOpen}
-            onClick={() => setFilterOpen(true)}
+            onClick={() => {
+              setDrawerDirty(false);
+              setFilterOpen(true);
+            }}
           >
             <SlidersHorizontal size={16} aria-hidden="true" />
-            筛选
-            {appliedCount > 0 && <span className="cat-filter-badge">{appliedCount}</span>}
+            价格筛选
           </button>
           <label className="cat-sort">
             <span className="cat-sort-prefix" aria-hidden="true">
@@ -657,20 +676,22 @@ export function ProductsPage() {
 
       <FilterDrawer
         open={filterOpen}
-        onClose={() => setFilterOpen(false)}
+        onClose={closeFilter}
         count={products.data?.total}
+        dirty={drawerDirty}
+        formId="catalog-drawer-price-form"
       >
-        {filterFields}
-        {appliedCount > 0 && (
+        {drawerPriceForm}
+        {(min || max) && (
           <button
             type="button"
             className="lm-text-btn cat-drawer-clear"
             onClick={() => {
-              clearAll();
-              setFilterOpen(false);
+              update({ minPrice: undefined, maxPrice: undefined });
+              closeFilter();
             }}
           >
-            清除全部条件
+            清除价格条件
           </button>
         )}
       </FilterDrawer>

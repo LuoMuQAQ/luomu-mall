@@ -38,7 +38,9 @@ const api = express.Router();
 api.use((_request, response, next) => {
   response.set("Cache-Control", "no-store");
   next();
-}, requireSameOrigin, express.json({ limit: "64kb" }), optionalAuth);
+}, requireSameOrigin, express.json({ limit: "64kb" }));
+api.use("/admin", optionalAuth("admin"), adminRouter);
+api.use(optionalAuth("store"));
 api.use("/auth", authRouter);
 api.use("/catalog", catalogRouter);
 api.use("/cart", cartRouter);
@@ -46,7 +48,6 @@ api.use("/addresses", addressesRouter);
 api.use("/orders", ordersRouter);
 api.use("/favorites", favoritesRouter);
 api.use("/reviews", reviewsRouter);
-api.use("/admin", adminRouter);
 api.use((_request, response) => {
   response.status(404).json({ code: "NOT_FOUND", error: "接口不存在。" });
 });

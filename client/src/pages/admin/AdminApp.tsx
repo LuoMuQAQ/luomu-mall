@@ -78,8 +78,9 @@ function AdminLogin({ loggedIn }: { loggedIn: (user: AdminUser) => void }) {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void action.run(async () => {
-      const user = await api<AdminUser>("/auth/login", {
+      const user = await api<AdminUser>("/admin/auth/login", {
         method: "POST",
+        manualAuth: true,
         json: { email: email.trim(), password },
       });
       if (user.role === "CUSTOMER") throw new Error("请使用管理员或员工账号登录后台。");
@@ -172,7 +173,7 @@ export default function AdminApp() {
       setUser(null);
     }
     window.addEventListener("luomu:admin-signout", handleSignout);
-    api<AdminUser>("/auth/me", { signal: controller.signal })
+    api<AdminUser>("/admin/auth/me", { signal: controller.signal, manualAuth: true })
       .then((account) => {
         if (!controller.signal.aborted) setUser(account.role === "CUSTOMER" ? null : account);
       })
@@ -278,7 +279,7 @@ export default function AdminApp() {
             disabled={signout.busy}
             onClick={() =>
               void signout.run(async () => {
-                await api("/auth/logout", { method: "POST" });
+                await api("/admin/auth/logout", { method: "POST" });
                 setMenu(false);
                 setUser(null);
               })

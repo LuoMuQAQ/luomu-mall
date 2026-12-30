@@ -145,18 +145,23 @@ async function login(page, credentials) {
   throw new Error("登录被限流，等待后仍失败。");
 }
 
-async function loadCatalog(page) {  const data = await page.evaluate(async () => {
-    const res = await fetch("/api/catalog/products?pageSize=100");
-    const pageData = await res.json();
+async function loadCatalog(page) {
+  // QA 库会被浏览器回归累积夹具，演示商品不一定在第一页，逐页查找目标 SPU。
+  return page.evaluate(async () => {
+    const targets = ["LM-SPU-06", "LM-SPU-07", "LM-SPU-11"];
     const details = {};
-    for (const item of pageData.items) {
-      if (!["LM-SPU-06", "LM-SPU-07", "LM-SPU-11"].includes(item.spuCode)) continue;
-      const detail = await fetch(`/api/catalog/products/${item.id}`).then((response) => response.json());
-      details[item.spuCode] = { id: item.id, skus: detail.skus };
+    for (let pageNo = 1; pageNo <= 100; pageNo += 1) {
+      const res = await fetch(`/api/catalog/products?pageSize=100&page=${pageNo}`);
+      const pageData = await res.json();
+      for (const item of pageData.items ?? []) {
+        if (!targets.includes(item.spuCode)) continue;
+        const detail = await fetch(`/api/catalog/products/${item.id}`).then((response) => response.json());
+        details[item.spuCode] = { id: item.id, skus: detail.skus };
+      }
+      if (Object.keys(details).length === targets.length || pageNo >= (pageData.totalPages ?? pageNo)) break;
     }
     return details;
   });
-  return data;
 }
 
 /** 用拦截把某个 SKU 的库存改成指定值；返回取消函数。 */
@@ -1240,6 +1245,230 @@ try {
         state.patches[0].quantity === 1 && state.navigations.join(",") === "85");
     });
   }
+  /* ── 第七轮（五项修复）：手机端价格筛选一次应用 ─────────────────── */
+
+  function trackCatalogRequests(page) {
+    const requests = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname !== "/api/catalog/products") return;
+      requests.push({
+        href: url.href,
+        minPriceCents: url.searchParams.get("minPriceCents"),
+        maxPriceCents: url.searchParams.get("maxPriceCents"),
+        page: url.searchParams.get("page"),
+        keyword: url.searchParams.get("keyword"),
+        categoryId: url.searchParams.get("categoryId"),
+        topic: url.searchParams.get("topic"),
+        sort: url.searchParams.get("sort"),
+      });
+    });
+    return requests;
+  }
+
+  if (run("R7-01")) {
+    recordCase("R7-01", "手机端 320/390/680：输入最低价 70 点底部「应用并查看」，一次查询按 7000 分并保留已应用值");
+    for (const width of [320, 390, 680]) {
+      await withPage({ width, height: width === 320 ? 680 : 844, touch: true }, async ({ page }) => {
+        const requests = trackCatalogRequests(page);
+        await page.goto("/products?page=2", { waitUntil: "networkidle" });
+        await page.locator(".cat-filter-trigger").click();
+        await page.locator(".cat-drawer-panel").waitFor({ state: "visible" });
+        await page.locator('.cat-drawer input[name="min"]').fill("70");
+        const footer = page.locator(".cat-drawer-foot button");
+        const label = (await footer.textContent())?.trim() ?? "";
+        check("R7-01", `${width}px 底部按钮变为「应用并查看」`, label === "应用并查看", label);
+        requests.length = 0;
+        await footer.click();
+        await page.waitForURL((url) => url.searchParams.get("minPrice") === "70", { timeout: 10_000 });
+        await page.waitForResponse((response) => new URL(response.url()).pathname === "/api/catalog/products").catch(() => {});
+        const url = new URL(page.url());
+        check("R7-01", `${width}px 写入 minPrice=70`, url.searchParams.get("minPrice") === "70", page.url());
+        check("R7-01", `${width}px 回到第 1 页并移除 page`, !url.searchParams.has("page"), page.url());
+        const queries = requests.filter((item) => item.minPriceCents === "7000");
+        check(
+          "R7-01",
+          `${width}px 查询按 7000 分执行且只提交一次`,
+          requests.length === 1 && queries.length === 1 && queries[0].page === "1",
+          JSON.stringify(requests),
+        );
+        check("R7-01", `${width}px 应用后抽屉关闭`, (await count(page, ".cat-drawer-panel")) === 0);
+        await page.locator(".cat-filter-trigger").click();
+        await page.locator(".cat-drawer-panel").waitFor({ state: "visible" });
+        const applied = await page.locator('.cat-drawer input[name="min"]').inputValue();
+        const reopenedLabel = (await page.locator(".cat-drawer-foot button").textContent())?.trim() ?? "";
+        check("R7-01", `${width}px 重开抽屉显示已应用值 70`, applied === "70", applied);
+        check("R7-01", `${width}px 无改动时底部保留「查看 X 件商品」`, /^查看(?: \d+ )?件商品$/.test(reopenedLabel), reopenedLabel);
+        await page.locator('.cat-drawer-head button[aria-label="关闭筛选"]').click();
+      });
+    }
+  }
+
+  if (run("R7-02")) {
+    recordCase("R7-02", "手机端 390：双边范围、反转校验保留输入且不关闭、清空价格条件");
+    await withPage({ width: 390, height: 844, touch: true }, async ({ page }) => {
+      const requests = trackCatalogRequests(page);
+      await page.goto("/products", { waitUntil: "networkidle" });
+      await page.locator(".cat-filter-trigger").click();
+      await page.locator('.cat-drawer input[name="min"]').fill("70");
+      await page.locator('.cat-drawer input[name="max"]').fill("200");
+      requests.length = 0;
+      await page.locator(".cat-drawer-foot button").click();
+      await page.waitForURL((url) => url.searchParams.get("minPrice") === "70" && url.searchParams.get("maxPrice") === "200");
+      await page.waitForResponse((response) => new URL(response.url()).pathname === "/api/catalog/products").catch(() => {});
+      check(
+        "R7-02",
+        "双边范围一次提交 7000–20000 分",
+        requests.length === 1 && requests[0].minPriceCents === "7000" && requests[0].maxPriceCents === "20000",
+        JSON.stringify(requests),
+      );
+
+      await page.locator(".cat-filter-trigger").click();
+      await page.locator('.cat-drawer input[name="min"]').fill("200");
+      await page.locator('.cat-drawer input[name="max"]').fill("70");
+      requests.length = 0;
+      const urlBefore = page.url();
+      await page.locator(".cat-drawer-foot button").click();
+      await page.locator(".cat-drawer .lm-feedback.error").waitFor({ state: "visible" });
+      const errorText = await text(page, ".cat-drawer .lm-feedback.error");
+      check("R7-02", "上下限反转给出原因", errorText.includes("最低价不能高于最高价"), errorText);
+      check(
+        "R7-02",
+        "无效输入保留原值且不关闭抽屉",
+        (await count(page, ".cat-drawer-panel")) === 1 &&
+          (await page.locator('.cat-drawer input[name="min"]').inputValue()) === "200" &&
+          (await page.locator('.cat-drawer input[name="max"]').inputValue()) === "70",
+      );
+      check("R7-02", "无效输入不更新网址也不发查询", page.url() === urlBefore && requests.length === 0, JSON.stringify(requests));
+
+      // 修正后重新应用，再验证清空。
+      await page.locator('.cat-drawer input[name="min"]').fill("70");
+      await page.locator('.cat-drawer input[name="max"]').fill("200");
+      requests.length = 0;
+      await page.locator(".cat-drawer-foot button").click();
+      await page.waitForURL((url) => url.searchParams.get("minPrice") === "70" && url.searchParams.get("maxPrice") === "200");
+      await page.waitForResponse((response) => new URL(response.url()).pathname === "/api/catalog/products").catch(() => {});
+      await page.locator(".cat-filter-trigger").click();
+      await page.locator(".cat-drawer-clear").click();
+      await page.waitForURL((url) => !url.searchParams.has("minPrice") && !url.searchParams.has("maxPrice"));
+      check(
+        "R7-02",
+        "清除价格条件同时移除两个参数并关闭",
+        (await count(page, ".cat-drawer-panel")) === 0 && new URL(page.url()).searchParams.get("minPrice") === null,
+        page.url(),
+      );
+
+      // 单独填写最高价同样走底部提交并按分查询。
+      await page.locator(".cat-filter-trigger").click();
+      await page.locator('.cat-drawer input[name="max"]').fill("200");
+      requests.length = 0;
+      await page.locator(".cat-drawer-foot button").click();
+      await page.waitForURL((url) => url.searchParams.get("maxPrice") === "200");
+      await page.waitForResponse((response) => new URL(response.url()).pathname === "/api/catalog/products").catch(() => {});
+      check(
+        "R7-02",
+        "单独最高价一次提交 maxPriceCents=20000",
+        requests.length === 1 && requests[0].maxPriceCents === "20000" && requests[0].minPriceCents === null,
+        JSON.stringify(requests),
+      );
+    });
+  }
+
+  if (run("R7-03")) {
+    recordCase("R7-03", "手机端取消编辑与浏览器后退；保留关键词/分类/专题/排序");
+    await withPage({ width: 390, height: 844, touch: true }, async ({ page }) => {
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const categories = await page.evaluate(async () => {
+        const response = await fetch("/api/catalog/categories");
+        return response.json();
+      });
+      const categoryId = categories[0]?.id;
+      const baseQuery = `/products?keyword=${encodeURIComponent("台灯")}&categoryId=${categoryId}&topic=desk&sort=price_asc`;
+      await page.goto(baseQuery, { waitUntil: "networkidle" });
+      await page.locator(".cat-filter-trigger").click();
+      await page.locator('.cat-drawer input[name="min"]').fill("70");
+      await page.locator(".cat-drawer-foot button").click();
+      await page.waitForURL((url) => url.searchParams.get("minPrice") === "70");
+      const applied = new URL(page.url());
+      check(
+        "R7-03",
+        "应用价格后保留关键词、分类、专题和排序",
+        applied.searchParams.get("keyword") === "台灯" &&
+          applied.searchParams.get("categoryId") === String(categoryId) &&
+          applied.searchParams.get("topic") === "desk" &&
+          applied.searchParams.get("sort") === "price_asc",
+        page.url(),
+      );
+      await page.goBack();
+      await page.waitForURL((url) => !url.searchParams.has("minPrice"));
+      const backed = new URL(page.url());
+      check(
+        "R7-03",
+        "浏览器后退恢复原筛选组合",
+        backed.searchParams.get("keyword") === "台灯" &&
+          backed.searchParams.get("categoryId") === String(categoryId) &&
+          backed.searchParams.get("topic") === "desk" &&
+          backed.searchParams.get("sort") === "price_asc",
+        page.url(),
+      );
+      await page.locator(".cat-filter-trigger").click();
+      await page.locator('.cat-drawer input[name="min"]').fill("88");
+      await page.locator('.cat-drawer-head button[aria-label="关闭筛选"]').click();
+      check("R7-03", "关闭按钮只取消本次编辑", (await count(page, ".cat-drawer-panel")) === 0 && !new URL(page.url()).searchParams.has("minPrice"));
+
+      await page.locator(".cat-filter-trigger").click();
+      await page.locator('.cat-drawer input[name="min"]').fill("99");
+      await page.keyboard.press("Escape");
+      await page.locator(".cat-drawer-panel").waitFor({ state: "detached" }).catch(() => {});
+      const afterEscape = await count(page, ".cat-drawer-panel");
+      const afterEscapeValue = new URL(page.url()).searchParams.get("minPrice");
+      check("R7-03", "Esc 只取消本次编辑", afterEscape === 0 && afterEscapeValue === null, `panel=${afterEscape} url=${page.url()}`);
+
+      await page.locator(".cat-filter-trigger").click();
+      await page.locator('.cat-drawer input[name="min"]').fill("77");
+      await page.locator(".cat-drawer").evaluate((dialog) => {
+        dialog.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await page.locator(".cat-drawer-panel").waitFor({ state: "detached" }).catch(() => {});
+      check("R7-03", "点击遮罩只取消本次编辑", (await count(page, ".cat-drawer-panel")) === 0 && !new URL(page.url()).searchParams.has("minPrice"));
+
+      await page.goto("/products?minPrice=70", { waitUntil: "networkidle" });
+      await page.locator(".cat-filter-trigger").click();
+      await page.locator('.cat-drawer input[name="min"]').fill("88");
+      await page.locator('.cat-drawer-head button[aria-label="关闭筛选"]').click();
+      await page.locator(".cat-filter-trigger").click();
+      const retained = await page.locator('.cat-drawer input[name="min"]').inputValue();
+      check("R7-03", "取消后重开恢复已应用值而非草稿", retained === "70", retained);
+      await page.locator('.cat-drawer-head button[aria-label="关闭筛选"]').click();
+    });
+  }
+
+  if (run("R7-04")) {
+    recordCase("R7-04", "桌面宽度保留工具栏表单提交，与手机抽屉互不提交");
+    await withPage({ width: 1440, height: 900 }, async ({ page }) => {
+      const requests = trackCatalogRequests(page);
+      await page.goto("/products", { waitUntil: "networkidle" });
+      const triggerVisible = await page.locator(".cat-filter-trigger").isVisible();
+      const desktopFormVisible = await page.locator(".cat-bar > .cat-price-form").isVisible();
+      check("R7-04", "桌面显示工具栏价格表单且不显示抽屉入口", desktopFormVisible && !triggerVisible);
+      const input = page.locator('.cat-bar > .cat-price-form input[name="min"]');
+      await input.fill("70");
+      requests.length = 0;
+      await page.locator(".cat-bar > .cat-price-form button[type=submit]").click();
+      await page.waitForURL((url) => url.searchParams.get("minPrice") === "70");
+      await page.waitForResponse((response) => new URL(response.url()).pathname === "/api/catalog/products").catch(() => {});
+      check(
+        "R7-04",
+        "桌面提交只发一次 7000 分查询且不打开抽屉",
+        requests.length === 1 && requests[0].minPriceCents === "7000" && (await count(page, ".cat-drawer-panel")) === 0,
+        JSON.stringify(requests),
+      );
+      await page.goto("/products?minPrice=70", { waitUntil: "networkidle" });
+      const desktopValue = await page.locator('.cat-bar > .cat-price-form input[name="min"]').inputValue();
+      check("R7-04", "桌面重载后回显已应用价格", desktopValue === "70", desktopValue);
+    });
+  }
+
   void trayIvory;
 } finally {
   await browser.close();

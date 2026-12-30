@@ -156,6 +156,25 @@ JOIN lm_product_skus AS sku ON sku.sku_code = CONCAT(
 JOIN lm_products AS product ON product.id = sku.product_id
 WHERE orders.order_no REGEXP '^LM-DEMO-[0-9]{4}$';
 
+-- 已付款演示订单的品类快照：与演示商品当前所属一级分类一致，来源为付款时快照。
+INSERT INTO lm_order_item_category_snapshots
+  (order_item_id, category_id, category_name, category_source)
+SELECT i.id,
+       COALESCE(parent.id, c.id),
+       COALESCE(parent.name, c.name, '未归类'),
+       'PAYMENT'
+FROM lm_order_items AS i
+JOIN lm_orders AS o ON o.id = i.order_id
+LEFT JOIN lm_products AS p ON p.id = i.product_id
+LEFT JOIN lm_categories AS c ON c.id = p.category_id
+LEFT JOIN lm_categories AS parent ON parent.id = c.parent_id
+WHERE o.order_no REGEXP '^LM-DEMO-[0-9]{4}$'
+  AND o.status IN ('PAID', 'SHIPPED', 'COMPLETED')
+  AND o.paid_at IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM lm_order_item_category_snapshots AS s WHERE s.order_item_id = i.id
+  );
+
 INSERT INTO lm_order_events (order_id, from_status, to_status, operator_id, operator_role, remark, created_at)
 SELECT id, NULL, 'PENDING_PAYMENT', user_id, 'CUSTOMER', '提交订单', created_at
 FROM lm_orders WHERE order_no LIKE 'LM-DEMO-%'

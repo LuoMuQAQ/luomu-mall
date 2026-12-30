@@ -70,7 +70,7 @@ function withRate(base, paidOrders, viewCount) {
 }
 
 async function fetchRealReport() {
-  const login = await fetch(API + "/api/auth/login", {
+  const login = await fetch(API + "/api/admin/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(ADMIN),
@@ -163,7 +163,7 @@ try {
 
   await page.goto("/", { waitUntil: "networkidle" });
   const status = await page.evaluate(async (credentials) => {
-    const response = await fetch("/api/auth/login", {
+    const response = await fetch("/api/admin/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(credentials),

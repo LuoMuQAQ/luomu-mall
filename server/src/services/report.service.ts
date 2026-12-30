@@ -71,11 +71,32 @@ export async function getReport(range: Range) {
         sales.gmvCents, sales.grossProfitCents, sales.soldQty, sales.paidOrders, COALESCE(views.viewCount, 0) AS viewCount
       FROM sales LEFT JOIN lm_products p ON p.id = sales.product_id LEFT JOIN views ON views.product_id = sales.product_id
       ORDER BY sales.gmvCents DESC, sales.soldQty DESC, sales.product_id LIMIT 10`, [...dates, ...dates]);
-    const categories = await rows<{ categoryId: number | null; name: string; gmvCents: string }>(db,
-      `${allocation} SELECT COALESCE(parent.id, c.id) AS categoryId, COALESCE(parent.name, c.name, '未归类') AS name,
-        SUM(a.revenue) AS gmvCents FROM allocated a LEFT JOIN lm_products p ON p.id = a.product_id
-      LEFT JOIN lm_categories c ON c.id = p.category_id LEFT JOIN lm_categories parent ON parent.id = c.parent_id
-      GROUP BY categoryId, name ORDER BY gmvCents DESC, categoryId`, dates);
+    const categories = await rows<{
+      categoryId: number | null; name: string; gmvCents: string; actualGmvCents: string;
+      estimatedGmvCents: string; unclassifiedGmvCents: string; missingSnapshotGmvCents: string;
+      estimatedItemCount: number; unclassifiedItemCount: number; missingSnapshotItemCount: number;
+    }>(db,
+      `${allocation}, classified AS (
+        SELECT a.*, s.category_id AS snapshotCategoryId, s.category_name AS snapshotCategoryName,
+          s.category_source AS snapshotSource
+        FROM allocated a LEFT JOIN lm_order_item_category_snapshots s ON s.order_item_id = a.id
+      ), named AS (
+        SELECT snapshotCategoryId, snapshotSource, revenue,
+          CASE WHEN snapshotSource IS NULL THEN '缺少分类快照'
+               WHEN snapshotSource = 'MIGRATION_UNCATEGORIZED' THEN '未归类'
+               ELSE COALESCE(snapshotCategoryName, '未归类') END AS categoryName
+        FROM classified
+      ) SELECT snapshotCategoryId AS categoryId, categoryName AS name,
+        SUM(revenue) AS gmvCents,
+        SUM(CASE WHEN snapshotSource = 'PAYMENT' THEN revenue ELSE 0 END) AS actualGmvCents,
+        SUM(CASE WHEN snapshotSource = 'MIGRATION_ESTIMATE' THEN revenue ELSE 0 END) AS estimatedGmvCents,
+        SUM(CASE WHEN snapshotSource = 'MIGRATION_UNCATEGORIZED' THEN revenue ELSE 0 END) AS unclassifiedGmvCents,
+        SUM(CASE WHEN snapshotSource IS NULL THEN revenue ELSE 0 END) AS missingSnapshotGmvCents,
+        COUNT(CASE WHEN snapshotSource = 'MIGRATION_ESTIMATE' THEN 1 END) AS estimatedItemCount,
+        COUNT(CASE WHEN snapshotSource = 'MIGRATION_UNCATEGORIZED' THEN 1 END) AS unclassifiedItemCount,
+        COUNT(CASE WHEN snapshotSource IS NULL THEN 1 END) AS missingSnapshotItemCount
+      FROM named GROUP BY snapshotCategoryId, categoryName
+      ORDER BY gmvCents DESC, snapshotCategoryId IS NULL, snapshotCategoryId, categoryName`, dates);
     const stockFrom = `FROM lm_product_skus s JOIN lm_products p ON p.id = s.product_id
       JOIN lm_categories c ON c.id = p.category_id LEFT JOIN lm_categories parent ON parent.id = c.parent_id
       WHERE s.is_active AND s.stock <= s.low_stock_threshold AND p.status = 'ON_SALE' AND p.deleted_at IS NULL
@@ -95,6 +116,56 @@ export async function getReport(range: Range) {
   const gmvCents = Number(snapshot.summary.gmvCents);
   const { paidOrders, productViews, newCustomers } = snapshot.summary;
   const percent = (numerator: number, denominator: number) => denominator ? Math.round(numerator / denominator * 10000) / 100 : 0;
+  const sourceLabels: Record<string, string> = {
+    PAYMENT: "付款时快照",
+    MIGRATION_ESTIMATE: "迁移估算",
+    MIGRATION_UNCATEGORIZED: "迁移未归类",
+    MISSING: "缺少快照",
+    MIXED: "混合来源",
+  };
+  const categories = snapshot.categories.map((item) => {
+    const gmv = Number(item.gmvCents);
+    const actualGmvCents = Number(item.actualGmvCents);
+    const estimatedGmvCents = Number(item.estimatedGmvCents);
+    const unclassifiedGmvCents = Number(item.unclassifiedGmvCents);
+    const missingSnapshotGmvCents = Number(item.missingSnapshotGmvCents);
+    const sources = [
+      actualGmvCents > 0 ? "PAYMENT" : "",
+      estimatedGmvCents > 0 ? "MIGRATION_ESTIMATE" : "",
+      unclassifiedGmvCents > 0 ? "MIGRATION_UNCATEGORIZED" : "",
+      missingSnapshotGmvCents > 0 ? "MISSING" : "",
+    ].filter(Boolean);
+    const source = sources.length > 1 ? "MIXED" : sources[0] ?? "PAYMENT";
+    return {
+      categoryId: item.categoryId === null ? null : Number(item.categoryId),
+      name: item.name,
+      gmvCents: gmv,
+      sharePct: percent(gmv, gmvCents),
+      actualGmvCents,
+      estimatedGmvCents,
+      unclassifiedGmvCents,
+      missingSnapshotGmvCents,
+      estimatedItemCount: Number(item.estimatedItemCount),
+      unclassifiedItemCount: Number(item.unclassifiedItemCount),
+      missingSnapshotItemCount: Number(item.missingSnapshotItemCount),
+      source,
+      sourceLabel: sourceLabels[source],
+    };
+  });
+  const sumBy = (pick: (item: (typeof categories)[number]) => number) =>
+    categories.reduce((sum, item) => sum + pick(item), 0);
+  const categoryBasis = {
+    method: "PAID_TIME_SNAPSHOT",
+    label: "按付款时一级分类快照",
+    note: "品类归属按订单首次付款时的商品一级分类快照固定；迁移补录的旧订单按迁移时分类估算，不代表付款时真实分类；缺少快照的金额仍计入总额并单独标识。",
+    actualGmvCents: sumBy((item) => item.actualGmvCents),
+    estimatedGmvCents: sumBy((item) => item.estimatedGmvCents),
+    unclassifiedGmvCents: sumBy((item) => item.unclassifiedGmvCents),
+    missingSnapshotGmvCents: sumBy((item) => item.missingSnapshotGmvCents),
+    estimatedItemCount: sumBy((item) => item.estimatedItemCount),
+    unclassifiedItemCount: sumBy((item) => item.unclassifiedItemCount),
+    missingSnapshotItemCount: sumBy((item) => item.missingSnapshotItemCount),
+  };
   return {
     range,
     overview: { gmvCents, paidOrders, averageOrderCents: paidOrders ? Math.round(gmvCents / paidOrders) : 0,
@@ -102,7 +173,8 @@ export async function getReport(range: Range) {
     daily,
     products: snapshot.products.map((item) => ({ ...item, soldQty: Number(item.soldQty), gmvCents: Number(item.gmvCents),
       grossProfitCents: Number(item.grossProfitCents), conversionPct: percent(item.paidOrders, item.viewCount) })),
-    categories: snapshot.categories.map((item) => ({ ...item, gmvCents: Number(item.gmvCents), sharePct: percent(Number(item.gmvCents), gmvCents) })),
+    categories,
+    categoryBasis,
     lowStock: snapshot.lowStock,
     lowStockCount: snapshot.lowStockCount,
   };

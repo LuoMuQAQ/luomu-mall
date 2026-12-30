@@ -61,7 +61,33 @@ interface Report {
     viewCount: number;
     activeRecord: number;
   }[];
-  categories: { categoryId: number | null; name: string; gmvCents: number; sharePct: number }[];
+  categories: {
+    categoryId: number | null;
+    name: string;
+    gmvCents: number;
+    sharePct: number;
+    actualGmvCents: number;
+    estimatedGmvCents: number;
+    unclassifiedGmvCents: number;
+    missingSnapshotGmvCents: number;
+    estimatedItemCount: number;
+    unclassifiedItemCount: number;
+    missingSnapshotItemCount: number;
+    source: string;
+    sourceLabel: string;
+  }[];
+  categoryBasis: {
+    method: string;
+    label: string;
+    note: string;
+    actualGmvCents: number;
+    estimatedGmvCents: number;
+    unclassifiedGmvCents: number;
+    missingSnapshotGmvCents: number;
+    estimatedItemCount: number;
+    unclassifiedItemCount: number;
+    missingSnapshotItemCount: number;
+  };
   lowStock: {
     id: number;
     skuCode: string;
@@ -391,14 +417,18 @@ export default function DashboardPage() {
                 <header className="adc-panel-head">
                   <div>
                     <h2 id="adc-category-title">品类贡献</h2>
-                    <p>按实付成交额降序 · 占比与金额</p>
+                    <p>按付款时一级分类快照 · 占比与金额</p>
                   </div>
                 </header>
                 {categorySales.length > 0 ? (
                   <ul className="adc-bars">
                     {categorySales.map((item) => (
-                      <li key={item.categoryId ?? item.name}>
-                        <span className="adc-bar-name">{item.name}</span>
+                      <li key={`${item.categoryId ?? "none"}:${item.name}`}>
+                        <span className="adc-bar-name" title={`${item.name} · ${item.sourceLabel}`}>
+                          {item.name}
+                          {item.estimatedGmvCents > 0 && <small className="adc-bar-flag">估算</small>}
+                          {item.missingSnapshotGmvCents > 0 && <small className="adc-bar-flag">缺快照</small>}
+                        </span>
                         <span className="adc-bar-track" aria-hidden="true">
                           <span
                             className="adc-bar-fill"
@@ -415,7 +445,16 @@ export default function DashboardPage() {
                 ) : (
                   <p className="adc-inline-empty">该周期没有成交记录，暂无品类贡献。</p>
                 )}
-                <p className="adc-panel-foot">只统计已支付订单；未成交的分类不显示。</p>
+                <p className="adc-panel-foot">
+                  {data.categoryBasis.note}
+                  {data.categoryBasis.estimatedGmvCents > 0 &&
+                    ` 本周期迁移估算 ${money(data.categoryBasis.estimatedGmvCents)}（${number(data.categoryBasis.estimatedItemCount)} 项）。`}
+                  {data.categoryBasis.unclassifiedGmvCents > 0 &&
+                    ` 迁移未归类 ${money(data.categoryBasis.unclassifiedGmvCents)}（${number(data.categoryBasis.unclassifiedItemCount)} 项）。`}
+                  {data.categoryBasis.missingSnapshotGmvCents > 0 &&
+                    ` 缺少快照 ${money(data.categoryBasis.missingSnapshotGmvCents)}（${number(data.categoryBasis.missingSnapshotItemCount)} 项）仍计入总额。`}
+                  只统计已支付订单；未成交的分类不显示。
+                </p>
               </section>
             </div>
 

@@ -1015,6 +1015,13 @@ a.adc-product:hover .adc-product-copy strong {
   white-space: nowrap;
 }
 
+.adc-bar-flag {
+  margin-left: 4px;
+  color: var(--lm-warning);
+  font-size: 10px;
+  font-weight: var(--lm-weight-regular);
+}
+
 .adc-bar-track {
   display: block;
   height: 6px;

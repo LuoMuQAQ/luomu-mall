@@ -1,8 +1,8 @@
-import { startTransition, useState } from "react";
+import { startTransition, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { ArrowRight, Heart, MapPin, MessageSquare, Plus, UserRound } from "lucide-react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
-import { api, query, useAction, useResource } from "../../lib/api";
+import { api, ApiError, query, useAction, useResource } from "../../lib/api";
 import type { Page } from "../../lib/api";
 import {
   date,
@@ -15,6 +15,7 @@ import {
 import { AddressForm } from "./AddressForm";
 import { ProductCard } from "./ProductCard";
 import { ProductPhoto } from "../../components/ProductPhoto";
+import { notifyStoreIdentityMayChange } from "../../lib/storeSessionSync";
 import { useStore } from "./StoreContext";
 import {
   ConfirmButton,
@@ -90,35 +91,77 @@ function MembershipCard({ user }: { user: User }) {
   );
 }
 
-function ProfileTab({ user }: { user: User }) {
-  const { setUser } = useStore();
+function isIdentityConflict(error: unknown) {
+  return error instanceof ApiError &&
+    error.status === 409 &&
+    (error.code === "ACCOUNT_CHANGED" || error.code === "PROFILE_REFRESH_REQUIRED");
+}
+
+function ProfileTab({
+  user,
+  onIdentityNotice,
+}: {
+  user: User;
+  onIdentityNotice: (message: string) => void;
+}) {
+  const {
+    setUser,
+    isSessionCurrent,
+    sessionGeneration,
+    identityChecking,
+    reconcileIdentity,
+  } = useStore();
   const navigate = useNavigate();
+  // 表单打开时的顾客 ID；之后即使共享 Cookie 已换成另一个账号，也只用它校验而不选择写入对象。
+  const openedUserId = useRef(user.id).current;
   const [nickname, setNickname] = useState(user.nickname);
   const [phone, setPhone] = useState(user.phone ?? "");
   const details = useAction();
   const security = useAction();
-  const busy = details.busy || security.busy;
+  const busy = details.busy || security.busy || identityChecking;
 
   function saveProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (identityChecking) return;
+    const generation = sessionGeneration;
     void details.run(async () => {
+      if (!isSessionCurrent(generation)) return false;
       if (!nickname.trim()) throw new Error("请输入昵称。");
-      const updated = await api<User>("/auth/profile", {
-        method: "PATCH",
-        json: { nickname: nickname.trim(), phone: phone.trim() || null },
-      });
-      setUser(updated);
-      setNickname(updated.nickname);
-      setPhone(updated.phone ?? "");
+      try {
+        const updated = await api<User>("/auth/profile", {
+          method: "PATCH",
+          json: {
+            expectedUserId: openedUserId,
+            nickname: nickname.trim(),
+            phone: phone.trim() || null,
+          },
+        });
+        if (!isSessionCurrent(generation)) return false;
+        onIdentityNotice("");
+        setUser(updated);
+        setNickname(updated.nickname);
+        setPhone(updated.phone ?? "");
+      } catch (reason) {
+        if (!isSessionCurrent(generation)) return false;
+        if (isIdentityConflict(reason)) {
+          onIdentityNotice("登录账号已变化，已刷新当前身份，请重新填写。");
+          await reconcileIdentity();
+          return false;
+        }
+        throw reason;
+      }
     }, "基本资料已保存。");
   }
 
   function changePassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (identityChecking) return;
     const fields = new FormData(event.currentTarget);
     const currentPassword = String(fields.get("currentPassword"));
     const newPassword = String(fields.get("newPassword"));
+    const generation = sessionGeneration;
     void security.run(async () => {
+      if (!isSessionCurrent(generation)) return false;
       if (new TextEncoder().encode(currentPassword).length > 72) {
         throw new Error("当前密码不能超过 72 字节。");
       }
@@ -128,10 +171,23 @@ function ProfileTab({ user }: { user: User }) {
       if (newPassword !== fields.get("confirmation")) {
         throw new Error("两次输入的新密码不一致。");
       }
-      await api<User>("/auth/profile", {
-        method: "PATCH",
-        json: { currentPassword, newPassword },
-      });
+      try {
+        await api<User>("/auth/profile", {
+          method: "PATCH",
+          json: { expectedUserId: openedUserId, currentPassword, newPassword },
+        });
+      } catch (reason) {
+        if (!isSessionCurrent(generation)) return false;
+        if (isIdentityConflict(reason)) {
+          onIdentityNotice("登录账号已变化，已刷新当前身份，请重新填写。");
+          await reconcileIdentity();
+          return false;
+        }
+        throw reason;
+      }
+      if (!isSessionCurrent(generation)) return false;
+      onIdentityNotice("");
+      notifyStoreIdentityMayChange();
       startTransition(() => {
         setUser(null);
         navigate(`/login${query({ redirect: "/account" })}`, {
@@ -537,6 +593,7 @@ function ReviewsTab({ page, onPage }: { page: number; onPage: (page: number) => 
 
 export function AccountPage() {
   const { user } = useStore();
+  const [identityNotice, setIdentityNotice] = useState("");
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const requestedTab = params.get("tab");
@@ -564,6 +621,8 @@ export function AccountPage() {
         </Link>
       </header>
 
+      {identityNotice && <Feedback error={identityNotice} />}
+
       <div className="acc-shell">
         <nav className="acc-side" aria-label="个人中心栏目">
           {tabs.map(({ id, title, icon: Icon }) => (
@@ -574,7 +633,7 @@ export function AccountPage() {
           ))}
         </nav>
         <div className="acc-main" key={user.id}>
-          {tab === "profile" && <ProfileTab user={user} />}
+          {tab === "profile" && <ProfileTab user={user} onIdentityNotice={setIdentityNotice} />}
           {tab === "addresses" && <AddressesTab />}
           {tab === "favorites" && <FavoritesTab />}
           {tab === "reviews" && (

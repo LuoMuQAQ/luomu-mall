@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { BrandMark } from "../../components/BrandMark";
 import { api, ApiError, query, useAction } from "../../lib/api";
 import { validPassword } from "../../lib/format";
+import { notifyStoreIdentityMayChange } from "../../lib/storeSessionSync";
 import { useStore } from "./StoreContext";
 import { Feedback } from "./StoreUI";
 import type { User } from "./types";
@@ -115,6 +116,7 @@ export function LoginPage() {
           json: { email: email.trim(), password },
         });
         setUser(user);
+        notifyStoreIdentityMayChange();
         navigate(redirect, { replace: true });
       } catch (reason) {
         setError(authError(reason, "login"));
@@ -246,6 +248,7 @@ export function RegisterPage() {
           return;
         }
         setUser(user);
+        notifyStoreIdentityMayChange();
         navigate(redirect, { replace: true });
       } catch (reason) {
         setError(authError(reason, "register"));

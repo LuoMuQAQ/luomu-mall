@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from "react-router";
 import { api, ApiError, bindApiSession, message, query, useResource } from "../../lib/api";
 import type { Resource } from "../../lib/api";
 import { resolveCartRefresh } from "../../lib/sessionScope";
+import { notifyStoreIdentityMayChange, subscribeStoreIdentityMayChange } from "../../lib/storeSessionSync";
 import type { CartRefreshScope } from "../../lib/sessionScope";
 import type { CartItem, Category, Coupon, Favorite, User } from "./types";
 
@@ -15,8 +16,11 @@ interface StoreState {
   sessionGeneration: number;
   /** 响应到达时用它判断发起请求的登录会话是否仍然有效。 */
   isSessionCurrent: (generation: number) => boolean;
+  /** 正在通过 /api/auth/me 核对身份时，旧表单应暂停写入。 */
+  identityChecking: boolean;
   setUser: (user: User | null) => void;
   refreshUser: () => Promise<void>;
+  reconcileIdentity: () => Promise<void>;
   refreshCart: () => Promise<void>;
   cartCount: number;
   favoriteIds: ReadonlySet<number>;
@@ -33,11 +37,17 @@ interface StoreState {
 function useStoreState(): StoreState {
   const [user, setCurrentUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [identityChecking, setIdentityChecking] = useState(false);
   const [sessionError, setSessionError] = useState("");
   const [cartCount, setCartCount] = useState(0);
   const [favoriteIds, setFavoriteIds] = useState<ReadonlySet<number>>(() => new Set());
   const [favoritePending, setFavoritePending] = useState<ReadonlySet<number>>(() => new Set());
   const session = useRef(0);
+  const identityCheck = useRef<{
+    controller: AbortController;
+    promise: Promise<void>;
+    queueRecheck: (reportError: boolean) => void;
+  } | null>(null);
   const currentId = useRef<number | undefined>(undefined);
   const cartRequest = useRef(0);
   const favoriteChanges = useRef<Map<number, boolean> | null>(null);
@@ -70,31 +80,79 @@ function useStoreState(): StoreState {
     setLoading(false);
   }, []);
 
-  const refreshUser = useCallback(async (signal?: AbortSignal) => {
-    const generation = session.current;
-    try {
-      const next = await api<User>("/auth/me", { signal });
-      if (!signal?.aborted && generation === session.current) setUser(next);
-    } catch (error) {
-      if (signal?.aborted || generation !== session.current) return;
-      if (error instanceof ApiError && error.status === 401) setUser(null);
-      else {
-        setSessionError(message(error));
-        setLoading(false);
-      }
+  const checkIdentity = useCallback((reportError: boolean) => {
+    const active = identityCheck.current;
+    if (active) {
+      // 首次加载与后续核对共用同一个请求；进行中触发只合并排队一次补查。
+      active.queueRecheck(reportError);
+      return active.promise;
     }
+    const controller = new AbortController();
+    const { signal } = controller;
+    let recheck = false;
+    let showError = reportError;
+    const promise = (async () => {
+      setIdentityChecking(true);
+      try {
+        do {
+          recheck = false;
+          const generation = session.current;
+          // 若收到新通知，本次响应已不能确认当前身份，连 401 或错误也留给补查决定。
+          const isObsolete = () => signal.aborted || recheck || generation !== session.current;
+          try {
+            const next = await api<User>("/auth/me", { signal, manualAuth: true });
+            if (!isObsolete()) setUser(next);
+          } catch (error) {
+            if (isObsolete()) continue;
+            if (error instanceof ApiError && error.status === 401) setUser(null);
+            else if (showError) {
+              setSessionError(message(error));
+              setLoading(false);
+            }
+            /* 后台核对失败时保留当前界面，后续触发可再次核对。 */
+          }
+        } while (recheck && !signal.aborted);
+      } finally {
+        if (!signal.aborted) {
+          identityCheck.current = null;
+          setIdentityChecking(false);
+        }
+      }
+    })();
+    identityCheck.current = {
+      controller,
+      promise,
+      queueRecheck(nextReportError) {
+        recheck = true;
+        showError ||= nextReportError;
+      },
+    };
+    return promise;
   }, [setUser]);
 
+  const refreshUser = useCallback(() => checkIdentity(true), [checkIdentity]);
+  const reconcileIdentity = useCallback(() => checkIdentity(false), [checkIdentity]);
+
   useEffect(() => {
-    const controller = new AbortController();
     const onSignout = () => setUser(null);
-    window.addEventListener("luomu:store-signout", onSignout);
-    void refreshUser(controller.signal);
-    return () => {
-      controller.abort();
-      window.removeEventListener("luomu:store-signout", onSignout);
+    const check = () => void reconcileIdentity();
+    const unsubscribe = subscribeStoreIdentityMayChange(check);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") check();
     };
-  }, [refreshUser, setUser]);
+    window.addEventListener("luomu:store-signout", onSignout);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    void refreshUser();
+    return () => {
+      unsubscribe();
+      window.removeEventListener("luomu:store-signout", onSignout);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+      identityCheck.current?.controller.abort();
+      identityCheck.current = null;
+    };
+  }, [reconcileIdentity, refreshUser, setUser]);
 
   const refreshCart = useCallback(async (signal?: AbortSignal) => {
     if (currentId.current === undefined) return;
@@ -184,7 +242,11 @@ function useStoreState(): StoreState {
   }
 
   async function logout() {
+    const generation = session.current;
     await api("/auth/logout", { method: "POST" });
+    // 退出请求返回前若另一个标签页已切换账号，迟到的旧响应不得清掉新身份。
+    if (generation !== session.current) return;
+    notifyStoreIdentityMayChange();
     setUser(null);
   }
 
@@ -196,8 +258,10 @@ function useStoreState(): StoreState {
     sessionError,
     sessionGeneration: session.current,
     isSessionCurrent,
+    identityChecking,
     setUser,
     refreshUser,
+    reconcileIdentity,
     refreshCart,
     cartCount,
     favoriteIds,

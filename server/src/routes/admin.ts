@@ -12,6 +12,7 @@ import { downloadCsv } from "../utils/csv.ts";
 import { adminCatalogRouter } from "./admin-catalog.ts";
 import { adminCustomersRouter } from "./admin-customers.ts";
 import { adminReportRouter } from "./admin-report.ts";
+import { adminAuthRouter } from "./auth.ts";
 import { orderFilter, requestActor } from "./orders.ts";
 
 const shipmentBody = z.object({ carrier: z.string().trim().min(1).max(80), trackingNo: z.string().trim().min(1).max(100) });
@@ -26,6 +27,7 @@ const emailFields = `e.id, o.order_no AS orderNo, e.email_type AS type, e.recipi
   e.retry_count AS retryCount, e.sent_at AS sentAt, e.created_at AS createdAt`;
 
 export const adminRouter = Router();
+adminRouter.use("/auth", adminAuthRouter);
 adminRouter.use(requireAdmin);
 adminRouter.use(adminCatalogRouter, adminCustomersRouter, adminReportRouter);
 

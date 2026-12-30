@@ -1,6 +1,6 @@
 import type { Request, RequestHandler } from "express";
-import { findSession } from "../services/auth.service.ts";
-import type { User } from "../services/auth.service.ts";
+import { findSession, roleMatchesScope } from "../services/auth.service.ts";
+import type { SessionScope, User } from "../services/auth.service.ts";
 import { AppError } from "./http.ts";
 
 declare global {
@@ -11,7 +11,10 @@ declare global {
   }
 }
 
-export const sessionCookie = "lm_session";
+export const sessionCookies = {
+  store: { name: "lm_session", path: "/" },
+  admin: { name: "lm_admin_session", path: "/api/admin" },
+} as const;
 
 export function readToken(request: Request, name: string) {
   const prefix = name + "=";
@@ -20,15 +23,18 @@ export function readToken(request: Request, name: string) {
   return value && /^[a-f0-9]{64}$/.test(value) ? value : undefined;
 }
 
-export function cookieOptions(request: Request) {
-  return { secure: request.secure, httpOnly: true, sameSite: "lax" as const, path: "/" };
+export function cookieOptions(request: Request, path = "/") {
+  return { secure: request.secure, httpOnly: true, sameSite: "lax" as const, path };
 }
 
-export const optionalAuth: RequestHandler = async (request, _response, next) => {
-  const token = readToken(request, sessionCookie);
-  if (token) request.user = await findSession(token);
-  next();
-};
+export function optionalAuth(scope: SessionScope): RequestHandler {
+  return async (request, _response, next) => {
+    const token = readToken(request, sessionCookies[scope].name);
+    const user = token && await findSession(token);
+    request.user = user && roleMatchesScope(user.role, scope) ? user : undefined;
+    next();
+  };
+}
 
 export function requireUser(request: Request) {
   if (!request.user) throw new AppError(401, "AUTH_REQUIRED", "请先登录。");

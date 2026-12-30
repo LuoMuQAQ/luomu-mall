@@ -7,7 +7,7 @@
 - **顾客端**支持商品搜索筛选、规格选择、购物袋与立即购买、优惠与会员试算、模拟付款、物流跟踪和晒图评价。
 - **管理端**支持商品与库存、分类与优惠券、订单发货、顾客与评价、邮件预览、经营报表和 CSV 导出。
 
-商城和后台的本地功能已验收。正式上线和真实 SMTP 联调属于下一阶段。
+商城和后台支持同一浏览器分别登录，付款采用模拟流程，邮件默认在后台预览。
 
 ## 本地启动
 
@@ -31,6 +31,12 @@ pnpm dev
 
 打开 [顾客商城](http://127.0.0.1:5173/) 或 [管理后台](http://127.0.0.1:5173/admin)。开发登录页可一键填入演示账户。设定 `VITE_ENABLE_DEMO_QUICKFILL=false` 可隐藏该入口。Vite 默认代理 `/api` 和 `/uploads` 到 `127.0.0.1:3000`。
 
+## 商城和后台登录
+
+顾客使用商城的 `/api/auth`，管理员和员工使用后台的 `/api/admin/auth`。两个入口均提供 `POST /login`、`GET /me` 和 `POST /logout`。服务端按入口核对角色，登录或退出只影响当前入口。顾客注册和资料修改仍使用商城接口。
+
+商城沿用 `lm_session`，后台使用路径为 `/api/admin` 的 `lm_admin_session`。从旧版升级后，已登录的顾客可继续使用原会话。后台需刷新页面并重新登录一次。
+
 ## 结算与订单恢复
 
 - `POST /api/orders/preview` 按购物袋条目 `cartItemIds` 或立即购买的 `skuId + quantity` 试算，返回 `quoteToken` 和 `quoteExpiresAt`。签名报价绑定当前规格、件数、地址、优惠及实付。报价变化或过期时，页面重新试算并要求核对。
@@ -49,6 +55,7 @@ pnpm start
 生产模式由 Express 同源提供页面、API 和上传文件。建议通过 [健康检查](http://127.0.0.1:3000/api/health) 核对服务是否启动。
 
 - `pnpm db:init` 可重复执行，保留已初始化的数据，开发模式可导入演示数据。已有库可执行 [订单提交表迁移](database/migrations/2026-12-11_order_submissions.sql)，历史订单无需回填。回滚应用时保留 `lm_order_submissions` 及去重记录。
+- 已有库升级历史品类归属：可执行 [分类快照迁移](database/migrations/2026-12-30_order_item_category_snapshots.sql)，或先 `pnpm db:init --schema-only` 再运行 `pnpm db:migrate:category-snapshots` 补录缺失的已付款订单明细（可重复执行，会输出补录与未归类数量）。回退应用时保留 `lm_order_item_category_snapshots` 与已写入快照，记录回退期间新付款明细，重新升级后再运行迁移补齐；详见 [五项修复交付与迁移回退说明](docs/five-fixes-delivery.md)。
 - 生产环境设置稳定的 `CHECKOUT_QUOTE_SECRET`。报价有效期由 `CHECKOUT_QUOTE_TTL_SECONDS` 控制，默认 600 秒。部署后遇到旧报价失效时，顾客可重新试算。
 - 本地邮件默认使用 `MAIL_MODE=mock` 预览。真实投递需设置 `MAIL_MODE=smtp` 和 `SMTP_*`。有反向代理时按部署配置 `APP_ORIGIN` 与 `TRUST_PROXY_HOPS`。
 

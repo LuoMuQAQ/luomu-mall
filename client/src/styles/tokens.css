@@ -48,6 +48,7 @@
   --lm-soft-hover: #eeede7;
   --lm-tile: #f4f3ef;
   --lm-sand: #ece6dc;
+  --lm-highlight: #f8dfaf;
 
   /* 文字与分隔（正文与辅助文字均 >= 4.5:1） */
   --lm-ink: #28271f;

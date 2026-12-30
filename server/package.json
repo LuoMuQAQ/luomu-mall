@@ -8,8 +8,9 @@
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
     "db:init": "node src/scripts/initDb.ts",
+    "db:migrate:category-snapshots": "node src/scripts/migrateCategorySnapshots.ts",
     "test:unit": "node --test test/unit.test.mjs test/round2-unit.test.mjs test/round4-unit.test.mjs test/round5-unit.test.mjs",
-    "test:integration": "node --test test/integration.test.mjs"
+    "test:integration": "node --test test/integration.test.mjs test/auth-rate-limit.integration.test.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.0",

@@ -77,15 +77,15 @@ async function makeContext(width, height) {
   });
 }
 
-async function loginAs(page, credentials) {
-  const status = await page.evaluate(async (creds) => {
-    const res = await fetch("/api/auth/login", {
+async function loginAs(page, credentials, endpoint = "/api/auth/login") {
+  const status = await page.evaluate(async ({ creds, endpoint }) => {
+    const res = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(creds),
     });
     return res.status;
-  }, credentials);
+  }, { creds: credentials, endpoint });
   if (status !== 200) throw new Error(`登录失败 ${credentials.email}: ${status}`);
 }
 
@@ -275,7 +275,7 @@ try {
     const context = await makeContext(1440, 900);
     const page = await context.newPage();
     await page.goto("/admin", { waitUntil: "networkidle" });
-    await loginAs(page, ADMIN);
+    await loginAs(page, ADMIN, "/api/admin/auth/login");
     await page.goto("/admin", { waitUntil: "networkidle" });
     await page.waitForTimeout(1200);
     await shot(page, "admin-dashboard-1440x900", { full: true });

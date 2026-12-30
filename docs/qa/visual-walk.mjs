@@ -75,15 +75,15 @@ async function makeContext(width, height) {
   });
 }
 
-async function loginAs(page, credentials) {
-  const response = await page.evaluate(async (creds) => {
-    const res = await fetch("/api/auth/login", {
+async function loginAs(page, credentials, endpoint = "/api/auth/login") {
+  const response = await page.evaluate(async ({ creds, endpoint }) => {
+    const res = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(creds),
     });
     return res.status;
-  }, credentials);
+  }, { creds: credentials, endpoint });
   if (response !== 200) throw new Error(`登录失败 ${credentials.email}: ${response}`);
 }
 
@@ -272,7 +272,7 @@ async function runAdmin() {
   const consoleErrors = [];
   page.on("pageerror", (error) => consoleErrors.push(String(error)));
   await page.goto("/admin", { waitUntil: "networkidle" });
-  await loginAs(page, ADMIN_LOGIN);
+  await loginAs(page, ADMIN_LOGIN, "/api/admin/auth/login");
 
   if (step("admin")) {
     console.log("后台 · 桌面");
@@ -301,7 +301,7 @@ async function runAdmin() {
     const mobile = await makeContext(390, 844);
     const mpage = await mobile.newPage();
     await mpage.goto("/admin", { waitUntil: "networkidle" });
-    await loginAs(mpage, ADMIN_LOGIN);
+    await loginAs(mpage, ADMIN_LOGIN, "/api/admin/auth/login");
     for (const [name, path] of [
       ["admin-dashboard-390", "/admin"],
       ["admin-products-390", "/admin/products"],

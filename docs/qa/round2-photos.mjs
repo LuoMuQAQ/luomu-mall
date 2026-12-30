@@ -275,7 +275,7 @@ try {
     const admin = await makePage();
     await admin.page.goto("/admin", { waitUntil: "networkidle" });
     const status = await admin.page.evaluate(async (creds) => {
-      const res = await fetch("/api/auth/login", {
+      const res = await fetch("/api/admin/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(creds),

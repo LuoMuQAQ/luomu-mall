@@ -199,6 +199,21 @@ CREATE TABLE IF NOT EXISTS lm_order_items (
   CONSTRAINT fk_order_items_order FOREIGN KEY (order_id) REFERENCES lm_orders(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+-- 历史品类归属快照：按订单明细唯一记录首次付款时的一级分类（ID 仅作历史值，不设分类外键）。
+-- 付款后的换类、改名、调整父子关系或移除商品都不会改写既有记录。
+CREATE TABLE IF NOT EXISTS lm_order_item_category_snapshots (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  order_item_id BIGINT UNSIGNED NOT NULL,
+  category_id BIGINT UNSIGNED NULL,
+  category_name VARCHAR(80) NOT NULL,
+  category_source ENUM('PAYMENT', 'MIGRATION_ESTIMATE', 'MIGRATION_UNCATEGORIZED') NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_order_item_category_snapshot (order_item_id),
+  INDEX idx_order_item_category_snapshot_category (category_id),
+  CONSTRAINT fk_order_item_category_snapshot_item FOREIGN KEY (order_item_id)
+    REFERENCES lm_order_items(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 CREATE TABLE IF NOT EXISTS lm_order_events (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   order_id BIGINT UNSIGNED NOT NULL,

@@ -326,19 +326,47 @@
   color: var(--lm-ink-secondary);
   font-size: var(--lm-text-xs);
   font-weight: var(--lm-weight-medium);
-  transition: background-color var(--lm-dur-control) var(--lm-ease), color var(--lm-dur-control) var(--lm-ease);
+  transition: color var(--lm-dur-control) var(--lm-ease);
 }
 
-.adm-nav-group a:hover {
-  background: var(--lm-soft);
-  color: var(--lm-ink);
+@media (hover: hover) {
+  .adm-nav-group a:hover {
+    color: var(--lm-brand);
+  }
 }
 
-.adm-nav-group a.active {
-  background: var(--lm-soft);
-  color: var(--lm-ink);
+.adm-nav-group a[aria-current="page"] {
+  color: var(--lm-brand);
   font-weight: var(--lm-weight-semi);
-  box-shadow: inset 2px 0 0 var(--lm-ink);
+}
+
+.adm-nav-group a[aria-current="page"] svg {
+  stroke-width: 2.2;
+}
+
+/* 高光跟随字宽，整行仍可点击。 */
+.adm-nav-group a[aria-current="page"] span {
+  position: relative;
+  isolation: isolate;
+}
+
+.adm-nav-group a[aria-current="page"] span::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset-inline: -0.26em;
+  bottom: calc(50% - 0.65em);
+  height: 0.62em;
+  border-radius: 2px 1px;
+  background: var(--lm-highlight);
+  transform: rotate(-1.5deg) skewX(-9deg);
+}
+
+@media (forced-colors: active) {
+  .adm-nav-group a[aria-current="page"] {
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
+  }
 }
 
 .adm-rail-user {

@@ -3,6 +3,7 @@ import { pool, rows, withTransaction, write } from "../config/db.ts";
 import type { SqlValue } from "../config/db.ts";
 import { AppError, pageResult } from "../middlewares/http.ts";
 import { memberTierFor } from "../utils/money.ts";
+import { snapshotOrderCategories } from "./categorySnapshot.service.ts";
 import { contains } from "./commerce.ts";
 import { deliverAfterCommit, recordOrderEmail } from "./email.service.ts";
 import { recordOrderEvent } from "./order-events.ts";
@@ -126,6 +127,7 @@ export async function payOrder(orderNo: string, userId: number, actor: Actor) {
     const payment = await write(db, `UPDATE lm_orders SET status = 'PAID', payment_method = 'MOCK', payment_txn_no = ?,
       paid_at = NOW() WHERE id = ? AND expires_at > NOW()`, ["MOCK-" + orderNo, order.id]);
     if (payment.affectedRows !== 1) throw new AppError(409, "ORDER_EXPIRED", "订单已超时。");
+    await snapshotOrderCategories(db, order.id);
     await write(db, `UPDATE lm_products p JOIN (
         SELECT product_id, SUM(quantity) AS units FROM lm_order_items WHERE order_id = ? GROUP BY product_id
       ) i ON i.product_id = p.id SET p.sales_count = p.sales_count + i.units`, [order.id]);

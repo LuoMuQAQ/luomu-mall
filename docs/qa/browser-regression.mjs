@@ -12,7 +12,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -24,6 +24,7 @@ const argOf = (name, fallback) => {
 const outDir = resolve(repo, argOf("out", "docs/qa/artifacts"));
 const requireFromRepo = createRequire(join(repo, "package.json"));
 const requireFromServer = createRequire(join(repo, "server", "package.json"));
+const bcrypt = requireFromServer("bcryptjs");
 
 try {
   process.loadEnvFile(join(repo, ".env"));
@@ -104,6 +105,8 @@ async function waitFor(check, label, timeout = 20_000, interval = 100) {
 function assert(condition, text) {
   if (!condition) throw new Error(`断言失败：${text}`);
 }
+assert.equal = (actual, expected, text = "") =>
+  assert(actual === expected, `${text ? text + "：" : ""}${JSON.stringify(actual)} !== ${JSON.stringify(expected)}`);
 
 function scenarioEnabled(id) {
   return only.size === 0 || only.has(id);
@@ -112,6 +115,49 @@ function scenarioEnabled(id) {
 async function rows(text, params = []) {
   const [result] = await db.execute(text, params);
   return result;
+}
+
+/** 为双标签页会话场景创建隔离临时顾客，直接写入会话避免消耗共享登录限流额度。 */
+async function createTabUser(label, nickname) {
+  const email = `qa6-tabs-${label}-${stamp}@luomu.demo`;
+  const password = "QATabUser2026";
+  const result = await rows(
+    "INSERT INTO lm_users (email, password_hash, nickname, role) VALUES (?, ?, ?, 'CUSTOMER')",
+    [email, await bcrypt.hash(password, 10), nickname],
+  );
+  return { id: result.insertId, email, password, nickname };
+}
+
+async function createSessionToken(userId) {
+  const token = randomBytes(32).toString("hex");
+  await rows(
+    "INSERT INTO lm_user_sessions (user_id, token_hash, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 DAY))",
+    [userId, createHash("sha256").update(token).digest("hex")],
+  );
+  return token;
+}
+
+async function tabContext() {
+  return browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    locale: "zh-CN",
+    baseURL: WEB,
+  });
+}
+
+async function setStoreCookie(context, token) {
+  await context.addCookies([{
+    name: "lm_session",
+    value: token,
+    url: WEB,
+    httpOnly: true,
+    sameSite: "Lax",
+  }]);
+}
+
+async function nicknameOf(userId) {
+  const [row] = await rows("SELECT nickname FROM lm_users WHERE id = ?", [userId]);
+  return row.nickname;
 }
 
 async function apiRequest(path, { method = "GET", body, cookie, headers } = {}) {
@@ -2463,6 +2509,565 @@ async function main() {
     check(scenario, "cart", { orderNo, key, orderPostsDuring: postsAfter - postsBefore });
   });
 
+
+  // ---- 五项修复：旧标签页跨账号保存与分类删除界面 ----
+  await runScenario("P2-store-tabs-switch", "两个顾客标签页换号后，旧草稿被丢弃且不能写入新账号", async (scenario) => {
+    const userA = await createTabUser("switch-a", `QA6 标签 A ${stamp}`);
+    const userB = await createTabUser("switch-b", `QA6 标签 B ${stamp}`);
+    const tokenA = await createSessionToken(userA.id);
+    const cookieA = `lm_session=${tokenA}`;
+    await addCartItem(cookieA, skus.cartBadge.id, 1);
+    const favorite = await apiRequest(`/favorites/${productIds.buyNow}`, { method: "POST", cookie: cookieA });
+    assert(favorite.status === 204, `预置 A 收藏失败：${favorite.status}`);
+    const context = await tabContext();
+    await setStoreCookie(context, tokenA);
+    const tab1 = await context.newPage();
+    const tab2 = await context.newPage();
+    try {
+      await tab1.goto(WEB + "/account", { waitUntil: "networkidle" });
+      await waitFor(async () => (await tab1.locator('.acc-form input[name="nickname"]').inputValue().catch(() => "")) === userA.nickname, "标签页 1 显示 A 资料");
+      await waitFor(async () => (await cartBadgeCount(tab1)) === 1, "标签页 1 显示 A 的购物袋角标", 10_000);
+      await tab1.locator('.acc-form input[name="nickname"]').fill("A 旧草稿不保存");
+
+      await tab2.goto(WEB + "/", { waitUntil: "networkidle" });
+      await waitFor(async () => (await tab2.locator(".lm-user-chip").innerText().catch(() => "")).includes(userA.nickname), "标签页 2 初始为 A");
+      await logoutViaUi(tab2);
+      await loginViaHeader(tab2, userB);
+      const meB = await tab2.evaluate(async () => {
+        const response = await fetch("/api/auth/me");
+        return { status: response.status, data: response.ok ? await response.json() : null };
+      });
+      assert(meB.status === 200 && meB.data?.id === userB.id, "标签页 2 应登录 B");
+
+      // 标签页 1 收到身份变化通知后核对 /auth/me；退出通知可能让它短暂跳转登录页，换号后再回到个人中心。
+      await waitFor(async () => {
+        const path = new URL(tab1.url()).pathname;
+        if (path === "/login") return true;
+        const who = await tab1.locator(".acc-account-who").innerText().catch(() => "");
+        return who.includes(userB.nickname);
+      }, "标签页 1 响应换号通知", 20_000);
+      if (new URL(tab1.url()).pathname !== "/account") {
+        await tab1.goto(WEB + "/account", { waitUntil: "networkidle" });
+      }
+      await waitFor(async () => (await tab1.locator(".acc-account-who").innerText().catch(() => "")).includes(userB.nickname), "标签页 1 刷新为 B 身份", 20_000);
+      const formAfter = await tab1.locator('.acc-form input[name="nickname"]').inputValue();
+      assert(formAfter === userB.nickname && formAfter !== "A 旧草稿不保存", `旧草稿应被丢弃并显示 B 资料，实际 ${formAfter}`);
+      await waitFor(async () => (await cartBadgeCount(tab1)) === 0, "标签页 1 清理 A 的购物袋角标", 15_000);
+      const whoAfter = await tab1.locator(".acc-account-who").innerText();
+      assert(whoAfter.includes(userB.nickname), "标签页 1 应显示 B 昵称");
+
+      // A/B 的资料都未被旧草稿改动；A 的收藏数据仍归属 A，B 的收藏页为空。
+      assert.equal(await nicknameOf(userA.id), userA.nickname);
+      assert.equal(await nicknameOf(userB.id), userB.nickname);
+      await tab1.goto(WEB + "/account?tab=favorites", { waitUntil: "networkidle" });
+      const favoritesText = await tab1.locator("body").innerText();
+      assert(favoritesText.includes("还没有收藏商品"), "B 的收藏页不应显示 A 的收藏");
+      const [favA] = await rows("SELECT COUNT(*) AS total FROM lm_favorites WHERE user_id = ?", [userA.id]);
+      assert.equal(favA.total, 1, "A 的收藏不应被清理数据库记录");
+
+      // 重新填写只能修改当前顾客 B。
+      await tab1.goto(WEB + "/account", { waitUntil: "networkidle" });
+      const updatedNickname = `QA6 标签 B 已修改 ${stamp}`.slice(0, 80);
+      await tab1.locator('.acc-form input[name="nickname"]').fill(updatedNickname);
+      await tab1.locator('.acc-form button:has-text("保存资料")').click();
+      await tab1.locator(".lm-feedback.notice").waitFor({ state: "visible", timeout: 15_000 });
+      await waitFor(async () => (await nicknameOf(userB.id)) === updatedNickname, "B 昵称已保存", 15_000);
+      assert.equal(await nicknameOf(userA.id), userA.nickname, "A 昵称保持不变");
+      check(scenario, "switch", {
+        userA: userA.id, userB: userB.id,
+        tab1FormAfterSwitch: formAfter,
+        tab1BadgeAfterSwitch: await cartBadgeCount(tab1),
+        nicknameA: await nicknameOf(userA.id), nicknameB: await nicknameOf(userB.id),
+        favoritesA: favA.total,
+      });
+      await tab1.screenshot({ path: join(outDir, "p2-store-tabs-switch.png"), fullPage: true });
+    } finally {
+      await context.close();
+    }
+  });
+
+  await runScenario("P2-store-tabs-logout", "另一标签页只退出后，当前页旧草稿被丢弃且不能保存", async (scenario) => {
+    const user = await createTabUser("logout", `QA6 标签退出 ${stamp}`);
+    const token = await createSessionToken(user.id);
+    const cookie = `lm_session=${token}`;
+    await addCartItem(cookie, skus.cartBadge.id, 1);
+    const context = await tabContext();
+    await setStoreCookie(context, token);
+    const tab1 = await context.newPage();
+    const tab2 = await context.newPage();
+    try {
+      await tab1.goto(WEB + "/account", { waitUntil: "networkidle" });
+      await waitFor(async () => (await tab1.locator('.acc-form input[name="nickname"]').inputValue().catch(() => "")) === user.nickname, "标签页 1 打开资料表单");
+      await tab1.locator('.acc-form input[name="nickname"]').fill("只退出旧草稿");
+      await tab2.goto(WEB + "/", { waitUntil: "networkidle" });
+      await waitFor(async () => (await tab2.locator(".lm-user-chip").innerText().catch(() => "")).includes(user.nickname), "标签页 2 初始为当前顾客");
+      await logoutViaUi(tab2);
+      await waitFor(async () => {
+        const expanded = await tab1.locator("button[aria-label='账户与订单']").count().catch(() => 0);
+        const onLogin = new URL(tab1.url()).pathname === "/login";
+        return onLogin || expanded === 1;
+      }, "标签页 1 发现已退出", 20_000);
+      const me = await tab1.evaluate(async () => {
+        const response = await fetch("/api/auth/me");
+        return response.status;
+      });
+      assert.equal(me, 401, "退出后共享 Cookie 的 /auth/me 应返回 401");
+      const bodyText = await tab1.locator("body").innerText();
+      assert(!bodyText.includes("只退出旧草稿"), "退出后不应保留旧表单草稿");
+      assert.equal(await nicknameOf(user.id), user.nickname, "只退出不得改动顾客资料");
+      const badge = await cartBadgeCount(tab1);
+      assert(badge === 0, `退出后应清空旧购物袋角标，实际 ${badge}`);
+      check(scenario, "logoutOnly", { meAfterLogout: me, badgeAfterLogout: badge, nicknameUnchanged: await nicknameOf(user.id) });
+    } finally {
+      await context.close();
+    }
+  });
+
+  await runScenario("P2-store-tabs-same-account", "同一账号重复触发合并核对（进行中请求 + 至多一次补查），草稿保留", async (scenario) => {
+    const user = await createTabUser("same", `QA6 标签同号 ${stamp}`);
+    const token = await createSessionToken(user.id);
+    const context = await tabContext();
+    await setStoreCookie(context, token);
+    const tab1 = await context.newPage();
+    const tab2 = await context.newPage();
+    try {
+      await tab1.goto(WEB + "/account", { waitUntil: "networkidle" });
+      await waitFor(async () => (await tab1.locator('.acc-form input[name="nickname"]').inputValue().catch(() => "")) === user.nickname, "标签页 1 打开资料表单");
+      await tab1.locator('.acc-form input[name="nickname"]').fill("同号未保存草稿");
+      await tab2.goto(WEB + "/", { waitUntil: "networkidle" });
+      await tab1.bringToFront();
+      const authHits = [];
+      const firstGate = deferred();
+      let first = true;
+      await tab1.route("**/api/auth/me", async (route) => {
+        authHits.push(Date.now());
+        if (first) {
+          first = false;
+          await firstGate.promise;
+        }
+        await route.continue();
+      });
+      await tab1.evaluate(() => {
+        window.dispatchEvent(new Event("focus"));
+        window.dispatchEvent(new Event("focus"));
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await waitFor(() => authHits.length >= 1, "重复触发产生身份核对", 15_000);
+      await wait(150);
+      assert.equal(authHits.length, 1, `同一轮重复触发应合并为一次 /auth/me，实际 ${authHits.length}`);
+      // 旧核对尚未返回时收到多次通知：只排队一次补查，不能并发放大，也不能直接丢弃。
+      await tab2.evaluate(() => {
+        for (let index = 0; index < 3; index += 1) {
+          const channel = new BroadcastChannel("luomu-store-session");
+          channel.postMessage("identity-may-change");
+          channel.close();
+        }
+      });
+      await wait(250);
+      assert.equal(authHits.length, 1, `进行中重复通知不得并发放大请求，实际 ${authHits.length}`);
+      firstGate.resolve();
+      await waitFor(() => authHits.length >= 2, "进行中通知触发一次补查", 15_000);
+      await wait(400);
+      assert.equal(authHits.length, 2, `进行中重复通知只合并为一次补查，实际 ${authHits.length}`);
+      const draftValue = await tab1.locator('.acc-form input[name="nickname"]').inputValue();
+      assert.equal(draftValue, "同号未保存草稿", "同一账号核对后应保留草稿");
+      const who = await tab1.locator(".acc-account-who").innerText();
+      assert(who.includes(user.nickname), "同一账号应仍显示原昵称");
+      check(scenario, "sameAccount", { authMeRequests: authHits.length, draftValue, who });
+      await tab1.unroute("**/api/auth/me");
+    } finally {
+      await context.close();
+    }
+  });
+
+  await runScenario("P2-store-tabs-switch-while-checking", "身份核对响应延迟期间换号，旧响应返回后仍同步最新身份", async (scenario) => {
+    const userA = await createTabUser("checking-a", `QA6 核对延迟 A ${stamp}`);
+    const userB = await createTabUser("checking-b", `QA6 核对延迟 B ${stamp}`);
+    const tokenA = await createSessionToken(userA.id);
+    const tokenB = await createSessionToken(userB.id);
+    const context = await tabContext();
+    await setStoreCookie(context, tokenA);
+    const tab1 = await context.newPage();
+    const tab2 = await context.newPage();
+    try {
+      await tab2.goto(WEB + "/", { waitUntil: "networkidle" });
+      await tab1.goto(WEB + "/account", { waitUntil: "networkidle" });
+      await waitFor(async () => (await tab1.locator('.acc-form input[name="nickname"]').inputValue().catch(() => "")) === userA.nickname, "标签页初始显示 A 资料");
+      await tab1.locator('.acc-form input[name="nickname"]').fill("A 核对延迟期间的旧草稿");
+
+      const held = deferred();
+      const release = deferred();
+      const authHits = [];
+      let holdFirst = true;
+      let capturedStatus;
+      let capturedBody;
+      await tab1.route("**/api/auth/me", async (route) => {
+        if (route.request().method() !== "GET") return route.continue();
+        authHits.push(Date.now());
+        if (!holdFirst) return route.continue();
+        holdFirst = false;
+        // 模拟旧身份查询已由服务端按 A 处理，但响应在网络/页面侧迟迟未返回。
+        const response = await route.fetch();
+        capturedStatus = response.status();
+        capturedBody = await response.text();
+        held.resolve();
+        await release.promise;
+        await route.fulfill({ status: capturedStatus, headers: response.headers(), body: capturedBody });
+      });
+
+      await tab1.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await held.promise;
+      assert.equal(capturedStatus, 200, "延迟前的旧身份查询应按 A 成功返回");
+      assert.equal(JSON.parse(capturedBody).id, userA.id, "延迟前的旧身份查询响应应为 A");
+
+      // 旧查询尚未返回时另一标签页已换成 B，并发出身份变化通知。
+      await setStoreCookie(context, tokenB);
+      await rows("DELETE FROM lm_user_sessions WHERE user_id = ?", [userA.id]);
+      await tab2.evaluate(() => {
+        const channel = new BroadcastChannel("luomu-store-session");
+        channel.postMessage("identity-may-change");
+        channel.close();
+      });
+      await wait(250);
+      const whoWhileHeld = await tab1.locator(".acc-account-who").innerText().catch(() => "");
+      assert(whoWhileHeld.includes(userA.nickname), "旧响应返回前页面仍显示 A");
+
+      await release.resolve();
+      await waitFor(async () => {
+        const who = await tab1.locator(".acc-account-who").innerText().catch(() => "");
+        return who.includes(userB.nickname);
+      }, "延迟旧响应返回后页面同步为最新身份 B", 15_000);
+      await waitFor(async () => (await tab1.locator('.acc-form input[name="nickname"]').inputValue().catch(() => "")) === userB.nickname, "换号后旧草稿被丢弃并显示 B 资料", 10_000);
+      assert(authHits.length >= 2, `进行中收到换号通知后应再核对一次 /auth/me，实际 ${authHits.length} 次`);
+      assert.equal(await nicknameOf(userA.id), userA.nickname, "A 资料未被修改");
+      assert.equal(await nicknameOf(userB.id), userB.nickname, "B 资料未被修改");
+      const formAfter = await tab1.locator('.acc-form input[name="nickname"]').inputValue();
+      const whoAfter = await tab1.locator(".acc-account-who").innerText();
+      check(scenario, "switchWhileChecking", {
+        authMeRequests: authHits.length,
+        whoWhileHeld,
+        whoAfter,
+        formAfter,
+        capturedUserId: userA.id,
+        currentUserId: userB.id,
+      });
+      await tab1.screenshot({ path: join(outDir, "p2-store-tabs-switch-while-checking.png"), fullPage: true });
+      await tab1.unroute("**/api/auth/me");
+    } finally {
+      await context.close();
+    }
+  });
+
+  for (const action of ["switch", "logout"]) {
+    await runScenario(`P2-store-tabs-initial-${action}`, `首次身份查询返回前在另一标签页${action === "switch" ? "换号" : "退出"}，不显示旧身份`, async (scenario) => {
+      const userA = await createTabUser(`initial-${action}-a`, `QA6 首次查询 A ${stamp}`);
+      const userB = action === "switch" ? await createTabUser("initial-switch-b", `QA6 首次查询 B ${stamp}`) : null;
+      const context = await tabContext();
+      const releaseInitial = deferred();
+      const releaseRecheck = deferred();
+      try {
+        await setStoreCookie(context, await createSessionToken(userA.id));
+        const tab2 = await context.newPage();
+        await tab2.goto(WEB + "/", { waitUntil: "networkidle" });
+        const tab1 = await context.newPage();
+        const authResponses = [];
+        let authHits = 0;
+        await tab1.route("**/api/auth/me", async (route) => {
+          const request = ++authHits;
+          if (request > 2) return route.continue();
+          const response = await route.fetch();
+          const body = await response.json();
+          authResponses[request - 1] = { status: response.status(), userId: body.id };
+          await (request === 1 ? releaseInitial : releaseRecheck).promise;
+          await route.fulfill({ response });
+        });
+        await tab1.goto(WEB + "/account", { waitUntil: "domcontentloaded" });
+        await waitFor(() => authResponses[0], "服务端已返回 A，首次响应等待交付", 10_000);
+        assert.equal(authResponses[0].status, 200);
+        assert.equal(authResponses[0].userId, userA.id);
+
+        // 在第二个标签页完成真实退出/登录请求，再发送一批无身份数据的通知。
+        const status = await tab2.evaluate(async (credentials) => {
+          const logout = await fetch("/api/auth/logout", { method: "POST" });
+          if (!logout.ok) return logout.status;
+          if (!credentials) return logout.status;
+          const login = await fetch("/api/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(credentials),
+          });
+          return login.status;
+        }, userB ? { email: userB.email, password: userB.password } : null);
+        assert.equal(status, userB ? 200 : 204, "另一标签页已切换共享会话");
+        await tab1.evaluate(() => {
+          const channel = new BroadcastChannel("luomu-store-session");
+          window.qaInitialNotices = 0;
+          channel.addEventListener("message", (event) => {
+            if (event.data !== "identity-may-change") return;
+            if (++window.qaInitialNotices === 3) channel.close();
+          });
+        });
+        await tab2.evaluate(() => {
+          const channel = new BroadcastChannel("luomu-store-session");
+          for (let index = 0; index < 3; index += 1) channel.postMessage("identity-may-change");
+          channel.close();
+        });
+        await tab1.waitForFunction(() => window.qaInitialNotices === 3);
+        assert.equal(authHits, 1, "首次查询中重复通知不得并发发起查询");
+
+        const form = tab1.locator('.acc-form input[name="nickname"]');
+        releaseInitial.resolve();
+        await waitFor(async () => authResponses[1] || (await form.count()) > 0, "首次旧响应已交付，等待补查或旧表单出现", 10_000);
+        const formBeforeRecheck = (await form.count()) ? await form.inputValue() : null;
+        check(scenario, "initialResponse", {
+          responses: authResponses.slice(), authMeRequests: authHits, formBeforeRecheck,
+        });
+        assert.equal(formBeforeRecheck, null, "已收到通知的首次旧响应不得展示 A 的资料表单");
+        assert.equal(new URL(tab1.url()).pathname, "/account", "等待补查时不应提前跳到登录页");
+        assert.equal(authResponses[1]?.status, userB ? 200 : 401, "补查应得到当前会话状态");
+        assert.equal(authResponses[1]?.userId, userB?.id, "补查应得到当前顾客 ID");
+        releaseRecheck.resolve();
+
+        if (userB) {
+          await form.waitFor({ state: "visible" });
+          assert.equal(await form.inputValue(), userB.nickname, "最终只展示 B 的资料表单");
+        } else {
+          await tab1.waitForURL((url) => url.pathname === "/login");
+          assert.equal(await form.count(), 0, "退出后不得展示 A 的资料表单");
+          assert.equal(await tab1.locator(".lm-user-chip").count(), 0, "退出后不得展示旧顾客");
+        }
+        await tab1.waitForLoadState("networkidle");
+        assert.equal(authHits, 2, "三次通知只触发一次串行补查");
+        check(scenario, "settled", { path: new URL(tab1.url()).pathname, authMeRequests: authHits });
+      } finally {
+        releaseInitial.resolve();
+        releaseRecheck.resolve();
+        await context.close();
+      }
+    });
+  }
+
+  await runScenario("P2-store-tabs-no-notice", "未收到通知直接提交旧表单返回 409 并刷新身份，旧内容不自动重发", async (scenario) => {
+    const userA = await createTabUser("no-notice-a", `QA6 无通知 A ${stamp}`);
+    const userB = await createTabUser("no-notice-b", `QA6 无通知 B ${stamp}`);
+    const tokenA = await createSessionToken(userA.id);
+    const context = await tabContext();
+    await setStoreCookie(context, tokenA);
+    const tab1 = await context.newPage();
+    try {
+      await tab1.goto(WEB + "/account", { waitUntil: "networkidle" });
+      await waitFor(async () => (await tab1.locator('.acc-form input[name="nickname"]').inputValue().catch(() => "")) === userA.nickname, "标签页显示 A 资料");
+      await tab1.locator('.acc-form input[name="nickname"]').fill("A 未收到通知的旧草稿");
+      const tokenB = await createSessionToken(userB.id);
+      // 直接替换共享 Cookie，不触发任何登录/退出通知或窗口焦点事件。
+      await setStoreCookie(context, tokenB);
+      const stillA = await tab1.locator(".acc-account-who").innerText();
+      assert(stillA.includes(userA.nickname), "替换 Cookie 后页面在未核对前仍显示旧身份");
+      const patches = [];
+      tab1.on("request", (request) => {
+        if (request.method() === "PATCH" && new URL(request.url()).pathname === "/api/auth/profile") {
+          patches.push(request.postDataJSON());
+        }
+      });
+      const responsePromise = tab1.waitForResponse((response) =>
+        response.request().method() === "PATCH" && new URL(response.url()).pathname === "/api/auth/profile",
+      );
+      await tab1.evaluate(() => document.querySelector(".acc-form")?.requestSubmit());
+      const response = await responsePromise;
+      const responseBody = await response.json();
+      assert.equal(response.status(), 409, "旧表单应被服务端拒绝");
+      assert.equal(responseBody.code, "ACCOUNT_CHANGED");
+      await waitFor(async () => (await tab1.locator(".acc-account-who").innerText().catch(() => "")).includes(userB.nickname), "页面刷新为当前身份的 B", 15_000);
+      await tab1.locator(".lm-feedback.error").waitFor({ state: "visible", timeout: 10_000 });
+      const notice = await tab1.locator(".lm-feedback.error").innerText();
+      assert(/账号已变化/.test(notice) && /重新填写/.test(notice), `应提示账号变化并重新填写，实际 ${notice}`);
+      const formAfter = await tab1.locator('.acc-form input[name="nickname"]').inputValue();
+      assert.equal(formAfter, userB.nickname, "拒绝后应显示 B 的新表单而不是旧草稿");
+      assert.equal(patches.length, 1, "禁止自动重发旧内容");
+      assert.equal(patches[0].expectedUserId, userA.id, "旧表单携带打开时的顾客 ID");
+      assert.equal(await nicknameOf(userA.id), userA.nickname);
+      assert.equal(await nicknameOf(userB.id), userB.nickname);
+      const patchesBeforeRefill = patches.length;
+      const fixedNickname = `QA6 无通知 B 重填 ${stamp}`.slice(0, 80);
+      await tab1.locator('.acc-form input[name="nickname"]').fill(fixedNickname);
+      await tab1.locator('.acc-form button:has-text("保存资料")').click();
+      await tab1.locator(".lm-feedback.notice").waitFor({ state: "visible", timeout: 15_000 });
+      await waitFor(async () => (await nicknameOf(userB.id)) === fixedNickname, "B 重新填写后保存成功", 15_000);
+      assert.equal(await nicknameOf(userA.id), userA.nickname, "A 不得被旧表单或重填修改");
+      check(scenario, "noNotice", {
+        rejectedStatus: response.status(), code: responseBody.code, notice,
+        patchesBeforeRefill, formAfter, nicknameA: await nicknameOf(userA.id), nicknameB: await nicknameOf(userB.id),
+      });
+      await tab1.screenshot({ path: join(outDir, "p2-store-tabs-no-notice.png"), fullPage: true });
+    } finally {
+      await context.close();
+    }
+  });
+
+  await runScenario("P2-store-tabs-late-request", "换号后才到达的旧资料请求被 409 拒绝且不得覆盖 B 界面", async (scenario) => {
+    const userA = await createTabUser("late-a", `QA6 迟到 A ${stamp}`);
+    const userB = await createTabUser("late-b", `QA6 迟到 B ${stamp}`);
+    const tokenA = await createSessionToken(userA.id);
+    const context = await tabContext();
+    await setStoreCookie(context, tokenA);
+    const tab1 = await context.newPage();
+    try {
+      await tab1.goto(WEB + "/account", { waitUntil: "networkidle" });
+      await waitFor(async () => (await tab1.locator('.acc-form input[name="nickname"]').inputValue().catch(() => "")) === userA.nickname, "标签页显示 A 资料");
+      await installSignoutRecorder(tab1);
+      await tab1.locator('.acc-form input[name="nickname"]').fill("A 迟到旧请求");
+      const held = deferred();
+      const release = deferred();
+      let holdFirst = true;
+      let heldBody;
+      await tab1.route("**/api/auth/profile", async (route) => {
+        if (route.request().method() !== "PATCH" || !holdFirst) return route.continue();
+        holdFirst = false;
+        heldBody = route.request().postDataJSON();
+        held.resolve();
+        await release.promise;
+        await route.continue();
+      });
+      await tab1.locator('.acc-form button:has-text("保存资料")').click();
+      await held.promise;
+      assert.equal(heldBody.expectedUserId, userA.id);
+      assert.equal(await nicknameOf(userA.id), userA.nickname, "请求尚未到达服务端时 A 未改动");
+
+      const tokenB = await createSessionToken(userB.id);
+      await setStoreCookie(context, tokenB);
+      // 模拟另一标签页退出 A 并登录 B：A 的旧会话立即失效。
+      await rows("DELETE FROM lm_user_sessions WHERE user_id = ?", [userA.id]);
+      await tab1.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await waitFor(async () => (await tab1.locator(".acc-account-who").innerText().catch(() => "")).includes(userB.nickname), "标签页切换为 B 身份", 15_000);
+      const responsePromise = tab1.waitForResponse((response) =>
+        response.request().method() === "PATCH" && new URL(response.url()).pathname === "/api/auth/profile",
+      );
+      await release.resolve();
+      const lateResponse = await responsePromise;
+      const lateBody = await lateResponse.json();
+      // 延迟到换号后才被服务端处理的旧表单携带 A 的预期 ID 与 B 的 Cookie，应被 409 拒绝。
+      assert.equal(lateResponse.status(), 409, "换号后才到达的旧表单应返回 409");
+      assert.equal(lateBody.code, "ACCOUNT_CHANGED");
+      await wait(600);
+      const whoAfter = await tab1.locator(".acc-account-who").innerText();
+      assert(whoAfter.includes(userB.nickname), "迟到的旧响应不得覆盖 B 的界面");
+      assert.equal(new URL(tab1.url()).pathname, "/account", "不得把 B 推到登录页");
+      assert.equal((await signoutEvents(tab1)).length, 0, "迟到的旧响应不得触发全局退出");
+      const latePatches = await tab1.locator(".lm-feedback.error").count();
+      assert.equal(latePatches, 0, "旧组件迟到响应不得在当前 B 界面弹出旧错误");
+      assert.equal(await nicknameOf(userA.id), userA.nickname);
+      assert.equal(await nicknameOf(userB.id), userB.nickname);
+
+      const fixedNickname = `QA6 迟到 B 重填 ${stamp}`.slice(0, 80);
+      await tab1.locator('.acc-form input[name="nickname"]').fill(fixedNickname);
+      await tab1.locator('.acc-form button:has-text("保存资料")').click();
+      await tab1.locator(".lm-feedback.notice").waitFor({ state: "visible", timeout: 15_000 });
+      await waitFor(async () => (await nicknameOf(userB.id)) === fixedNickname, "B 昵称保存成功", 15_000);
+      assert.equal(await nicknameOf(userA.id), userA.nickname, "A 昵称保持不变");
+      check(scenario, "lateRequest", {
+        lateStatus: lateResponse.status(), lateCode: lateBody.code, signouts: (await signoutEvents(tab1)).length,
+        whoAfter, nicknameA: await nicknameOf(userA.id), nicknameB: await nicknameOf(userB.id),
+      });
+      await tab1.unroute("**/api/auth/profile");
+    } finally {
+      await context.close();
+    }
+  });
+
+  await runScenario("P2-admin-category-blocked", "后台分类列表显示阻止原因与停用入口，冲突后刷新列表", async (scenario) => {
+    const adminContext = await tabContext();
+    const adminPage = await adminContext.newPage();
+    let archivedId;
+    let archivedProductId;
+    let staleId;
+    let staleChildId;
+    try {
+      // 直接建一个仅含已移除商品的新分类，以及一个加载后才新建关联的空分类，均使用隔离库临时数据。
+      const [top] = await rows("SELECT id FROM lm_categories WHERE parent_id IS NULL ORDER BY id LIMIT 1");
+      const archivedCategory = await rows(
+        "INSERT INTO lm_categories (name, slug, parent_id, sort_order, is_active) VALUES (?, ?, ?, 0, TRUE)",
+        [`QA6 归档分类 ${stamp}`, `qa6-arch-${stamp}`, top.id],
+      );
+      archivedId = archivedCategory.insertId;
+      const archivedProduct = await rows(
+        "INSERT INTO lm_products (spu_code, category_id, title, brand, description, status, deleted_at) VALUES (?, ?, ?, 'QA6', 'QA6 已移除商品', 'OFF_SHELF', NOW())",
+        [`QA6-ARCH-${stamp}`, archivedId, `QA6 已移除商品 ${stamp}`],
+      );
+      archivedProductId = archivedProduct.insertId;
+      assert(archivedProductId > 0, "应能建立已移除商品夹具");
+      const staleCategory = await rows(
+        "INSERT INTO lm_categories (name, slug, parent_id, sort_order, is_active) VALUES (?, ?, ?, 0, TRUE)",
+        [`QA6 冲突分类 ${stamp}`, `qa6-conflict-${stamp}`, top.id],
+      );
+      staleId = staleCategory.insertId;
+
+      // 通过后台界面登录演示管理员；管理员与商城额度独立。
+      await adminPage.goto(WEB + "/admin", { waitUntil: "networkidle" });
+      await adminPage.locator('input[type="email"]').fill("admin@luomu.demo");
+      await adminPage.locator('input[type="password"]').fill("LuoMu@Admin2026");
+      await adminPage.locator(".adm-login-form button.adm-btn.primary").click();
+      await adminPage.locator(".adm-nav").waitFor({ state: "visible", timeout: 20_000 });
+      await adminPage.goto(WEB + "/admin/categories", { waitUntil: "networkidle" });
+      const archivedRow = adminPage.locator("tr", { hasText: `QA6 归档分类 ${stamp}` });
+      await archivedRow.waitFor({ state: "visible", timeout: 15_000 });
+      const archivedText = (await archivedRow.innerText()).replace(/\s+/g, " ");
+      assert(/0 件已移除商品|1 件已移除商品/.test(archivedText), `应显示已移除商品原因：${archivedText}`);
+      assert(archivedText.includes("不可删除") && archivedText.includes("可停用"), `应显示不可删除与停用入口：${archivedText}`);
+      const archivedDelete = archivedRow.locator('button:has-text("删除")');
+      assert(await archivedDelete.isDisabled(), "含已移除商品的分类删除按钮应禁用");
+      assert((await archivedRow.locator('button:has-text("停用")').count()) === 1, "应保留停用入口");
+
+      // 页面加载时冲突分类为空可删；随后建立关联，点击删除应以 409 刷新列表并显示阻止原因。
+      const staleRow = adminPage.locator("tr", { hasText: `QA6 冲突分类 ${stamp}` });
+      await staleRow.waitFor({ state: "visible", timeout: 15_000 });
+      assert(!(await staleRow.locator('button:has-text("删除")').isDisabled()), "加载时该分类可删");
+      const staleChild = await rows(
+        "INSERT INTO lm_categories (name, slug, parent_id, sort_order, is_active) VALUES (?, ?, ?, 0, FALSE)",
+        [`QA6 新建子分类 ${stamp}`, `qa6-child-${stamp}`, staleId],
+      );
+      staleChildId = staleChild.insertId;
+      let dialogMessage = "";
+      adminPage.once("dialog", (dialog) => {
+        dialogMessage = dialog.message();
+        dialog.accept().catch(() => {});
+      });
+      const conflictResponse = adminPage.waitForResponse((response) =>
+        response.request().method() === "DELETE" && response.url().endsWith(`/api/admin/categories/${staleId}`),
+      );
+      await staleRow.locator('button:has-text("删除")').click();
+      const response = await conflictResponse;
+      assert.equal(response.status(), 409, `删除已有关联分类应返回 409，实际 ${response.status()}`);
+      assert(dialogMessage.includes(`QA6 冲突分类 ${stamp}`));
+      await waitFor(async () => {
+        const text = (await staleRow.innerText().catch(() => "")).replace(/\s+/g, " ");
+        return text.includes("1 个子分类") && text.includes("不可删除");
+      }, "409 后刷新列表并显示子分类阻止原因", 15_000);
+      assert(await staleRow.locator('button:has-text("删除")').isDisabled(), "冲突后删除按钮应禁用");
+      const refreshedText = (await staleRow.innerText()).replace(/\s+/g, " ");
+      // 经营概览品类面板使用相同快照口径说明。
+      await adminPage.goto(WEB + "/admin", { waitUntil: "networkidle" });
+      await adminPage.locator(".adc-category-panel").waitFor({ state: "visible", timeout: 20_000 });
+      const categoryPanelText = (await adminPage.locator(".adc-category-panel").innerText()).replace(/\s+/g, " ");
+      assert(categoryPanelText.includes("按付款时一级分类快照"), `品类面板应标明快照口径：${categoryPanelText}`);
+      assert(categoryPanelText.includes("品类归属按订单首次付款时"), `品类面板应说明估算口径：${categoryPanelText}`);
+      check(scenario, "adminCategory", {
+        archivedRow: archivedText, refreshedRow: refreshedText,
+        deleteStatus: response.status(), dialogMessage,
+        categoryPanel: categoryPanelText.slice(0, 300),
+      });
+      await adminPage.screenshot({ path: join(outDir, "p2-admin-category-blocked.png"), fullPage: true });
+    } finally {
+      await adminContext.close();
+      try {
+        if (staleChildId) await rows("DELETE FROM lm_categories WHERE id = ?", [staleChildId]);
+        if (staleId) await rows("DELETE FROM lm_categories WHERE id = ?", [staleId]);
+        if (archivedProductId) await rows("DELETE FROM lm_products WHERE id = ?", [archivedProductId]);
+        if (archivedId) await rows("DELETE FROM lm_categories WHERE id = ?", [archivedId]);
+      } catch {
+        /* 清理失败不影响隔离 QA 库后续运行。 */
+      }
+    }
+  });
 }
 
 try {

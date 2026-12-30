@@ -6,6 +6,11 @@ import { AppError } from "../middlewares/http.ts";
 
 export type MemberTier = "BRONZE" | "SILVER" | "GOLD";
 export type Role = "CUSTOMER" | "STAFF" | "ADMIN";
+export type SessionScope = "store" | "admin";
+
+export function roleMatchesScope(role: Role, scope: SessionScope) {
+  return scope === "admin" ? role === "ADMIN" || role === "STAFF" : role === "CUSTOMER";
+}
 
 export interface User {
   id: number;
@@ -38,7 +43,7 @@ export async function register(email: string, nickname: string, password: string
   }
 }
 
-export async function authenticate(email: string, password: string, ip: string | null, agent: string | null, oldToken?: string) {
+export async function authenticate(scope: SessionScope, email: string, password: string, ip: string | null, agent: string | null, oldToken?: string) {
   const [account] = await rows<{ id: number; passwordHash: string }>(pool,
     "SELECT id, password_hash AS passwordHash FROM lm_users WHERE email = ? AND status = 'ACTIVE'", [email]);
   const valid = await bcrypt.compare(password, account?.passwordHash ?? dummyHash);
@@ -51,6 +56,12 @@ export async function authenticate(email: string, password: string, ip: string |
        WHERE u.id = ? AND u.status = 'ACTIVE' FOR UPDATE`, [account.id]);
     if (!current || current.passwordHash !== account.passwordHash) {
       throw new AppError(401, "INVALID_CREDENTIALS", "邮箱或密码错误。");
+    }
+    // 先用锁定后的角色核对入口，登录失败时保留两端原有会话。
+    if (!roleMatchesScope(current.role, scope)) {
+      throw new AppError(403, "WRONG_LOGIN_PORTAL", scope === "admin"
+        ? "请使用管理员或员工账号登录后台。"
+        : "请使用顾客账号登录商城。管理员和员工请从管理后台登录。");
     }
     if (oldToken) await write(db, "DELETE FROM lm_user_sessions WHERE token_hash = ?", [hashToken(oldToken)]);
     await write(db, "DELETE FROM lm_user_sessions WHERE user_id = ? AND expires_at <= NOW()", [current.id]);

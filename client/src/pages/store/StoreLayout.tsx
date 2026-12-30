@@ -10,7 +10,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { Link, Outlet, useLocation, useNavigate } from "react-router";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { BrandMark } from "../../components/BrandMark";
 import { query, useAction } from "../../lib/api";
 import { memberTier, number } from "../../lib/format";
@@ -189,6 +189,15 @@ function AccountMenu({
   );
 }
 
+function MainLinks() {
+  return (
+    <>
+      <NavLink to="/" end>首页</NavLink>
+      <NavLink to="/products">全部商品</NavLink>
+    </>
+  );
+}
+
 export function StoreLayout() {
   const { categories, user, cartCount, logout } = useStore();
   const location = useLocation();
@@ -212,9 +221,6 @@ export function StoreLayout() {
   const params = new URLSearchParams(location.search);
   const keyword = location.pathname === "/products" ? params.get("keyword") ?? "" : "";
   const home = location.pathname === "/";
-  const activeCategory = location.pathname === "/products" ? Number(params.get("categoryId")) : NaN;
-  const allProducts =
-    location.pathname === "/products" && !params.get("categoryId") && !params.get("keyword") && !params.get("topic");
   const showHotTerms = home || location.pathname === "/products";
 
   const prevPathname = useRef(location.pathname);
@@ -271,18 +277,8 @@ export function StoreLayout() {
             </Link>
           </div>
 
-          <nav className="lm-primary-nav" aria-label="商品分类导航">
-            <Link to="/" aria-current={home ? "page" : undefined}>
-              首页
-            </Link>
-            <Link to="/products" aria-current={allProducts ? "page" : undefined}>
-              全部商品
-            </Link>
-            {topCategories.map(({ id, name }) => (
-              <Link key={id} to={`/products?categoryId=${id}`} aria-current={activeCategory === id ? "page" : undefined}>
-                {name}
-              </Link>
-            ))}
+          <nav className="lm-primary-nav" aria-label="商城主导航">
+            <MainLinks />
           </nav>
 
           <div className="lm-header-center">
@@ -338,17 +334,12 @@ export function StoreLayout() {
           <div className="lm-drawer-stack">
             <nav
               className="lm-drawer-nav"
-              aria-label="移动端商品分类"
+              aria-label="商城主导航"
               onClick={(event) => {
                 if ((event.target as Element).closest("a")) setMenuOpen(false);
               }}
             >
-              <Link to="/products">全部商品</Link>
-              {topCategories.map(({ id, name }) => (
-                <Link key={id} to={`/products?categoryId=${id}`}>
-                  {name}
-                </Link>
-              ))}
+              <MainLinks />
             </nav>
             <nav
               className="lm-drawer-nav lm-drawer-account"
@@ -394,7 +385,6 @@ export function StoreLayout() {
                 落木 <small>LUOMU</small>
               </span>
             </Link>
-            <p>全场免运费 · 下单后为你保留 30 分钟</p>
           </div>
 
           <nav className="lm-footer-links" aria-label="页脚商品分类">

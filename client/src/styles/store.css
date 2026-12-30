@@ -580,7 +580,7 @@
   color: var(--lm-ink);
 }
 
-/* 分类导航：当前栏目用细实线和字重标记，避免每一项都做成按钮 */
+/* 主导航只显示首页和全部商品，具体分类在目录页切换。 */
 .lm-primary-nav {
   display: flex;
   align-items: center;
@@ -637,7 +637,7 @@
   justify-content: flex-end;
 }
 
-/* 登录后账户胶囊占位，导航与间距同步收紧，保证搜索框与分类都完整可见 */
+/* 登录后为账户名留出空间。 */
 .lm-header:has(.lm-user-chip) .lm-header-inner {
   gap: clamp(14px, 2vw, 40px);
 }
@@ -998,6 +998,13 @@
 .lm-drawer-nav a,
 .lm-drawer-nav button {
   min-height: 44px;
+}
+
+.lm-drawer-nav a[aria-current="page"] {
+  color: var(--lm-ink);
+  font-weight: var(--lm-weight-semi);
+  text-decoration: underline;
+  text-underline-offset: 5px;
 }
 
 .lm-drawer-account {
@@ -1904,12 +1911,6 @@
   padding-block: 34px;
 }
 
-.lm-footer-brand p {
-  margin-top: 8px;
-  color: var(--lm-muted);
-  font-size: 13px;
-}
-
 .lm-footer-links {
   display: flex;
   flex-wrap: wrap;
@@ -2140,7 +2141,7 @@
   }
 }
 
-/* 页头在各断点的密度：先压缩分类间距，再收起分类、搜索与订单入口 */
+/* 页头在各断点的密度：先压缩间距，再收起主导航和搜索。 */
 @media (max-width: 1340px) {
   .lm-primary-nav {
     gap: 21px;
@@ -2179,7 +2180,7 @@
     display: none;
   }
 
-  /* 分类收起后菜单按钮常驻；搜索按钮只在搜索框收起时出现 */
+  /* 主导航收起后菜单按钮常驻；搜索按钮只在搜索框收起时出现 */
   .lm-icon-btn.lm-mobile-only {
     display: inline-flex;
   }
