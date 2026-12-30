@@ -4,67 +4,63 @@ import nodemailer from "nodemailer";
 import { pool, rows, write } from "../config/db.ts";
 import { readInteger } from "../config/env.ts";
 import { AppError } from "../middlewares/http.ts";
-import { escapeHtml } from "../utils/html.ts";
+import { orderEmailSubjects, renderOrderEmail } from "./orderEmailTemplate.ts";
+import type { OrderEmailAddress, OrderEmailItem, OrderEmailType } from "./orderEmailTemplate.ts";
 
-type MailType = "PAYMENT_RECEIPT" | "SHIPMENT_CONFIRM" | "DELIVERY_CONFIRM";
+type MailType = OrderEmailType;
 type MailStatus = "SENT" | "FAILED" | "MOCKED";
 const configuredMode = process.env.MAIL_MODE ?? "mock";
 if (configuredMode !== "mock" && configuredMode !== "smtp") throw new Error("MAIL_MODE 只能是 mock 或 smtp。");
-const subjects = {
-  PAYMENT_RECEIPT: "落木订单付款成功",
-  SHIPMENT_CONFIRM: "落木订单已发货",
-  DELIVERY_CONFIRM: "落木订单已确认收货",
-} satisfies Record<MailType, string>;
+const subjects = orderEmailSubjects;
 
 interface MailOrder {
   orderNo: string;
   email: string;
   nickname: string;
+  paymentMethod: string | null;
+  subtotalCents: number;
+  couponCode: string | null;
+  couponDiscountCents: number;
+  memberDiscountCents: number;
+  shippingFeeCents: number;
   payableAmountCents: number;
+  paidAt: Date | null;
+  shippedAt: Date | null;
+  completedAt: Date | null;
   shippingCarrier: string | null;
   trackingNo: string | null;
-  address: { recipientName: string; phone: string; province: string; city: string; district: string; detail: string };
-  completedAt: Date | null;
+  address: OrderEmailAddress | string | null;
   memberTier: string;
   totalSpentCents: number;
 }
 
-type MailItem = { title: string; spec: string; quantity: number };
-
-function amount(cents: number) {
-  return "¥" + (cents / 100).toFixed(2);
-}
-
-function renderEmail(type: MailType, order: MailOrder, items: MailItem[]) {
-  const escape = escapeHtml;
-  let extra = "";
-  if (type === "SHIPMENT_CONFIRM") {
-    const address = order.address;
-    extra = `<p>物流：${escape(order.shippingCarrier)}（${escape(order.trackingNo)}）</p>
-      <p>收货：${escape(address.recipientName)} ${escape(address.phone)}
-      ${escape([address.province, address.city, address.district, address.detail].join(" "))}</p>`;
-  } else if (type === "DELIVERY_CONFIRM") {
-    extra = `<p>收货时间：${escape(order.completedAt?.toISOString())}</p>
-      <p>累计消费：${escape(amount(order.totalSpentCents))} · 会员等级：${escape(order.memberTier)}</p>`;
-  }
-  return `<main style="font-family:sans-serif;color:#292925"><h1>${subjects[type]}</h1>
-    <p>${escape(order.nickname)}，您好。</p><p>订单号：${escape(order.orderNo)}</p>
-    <ul>${items.map((item) => `<li>${escape(item.title)} · ${escape(item.spec)} × ${escape(item.quantity)}</li>`).join("")}</ul>
-    <p>实付：${escape(amount(order.payableAmountCents))}</p>${extra}</main>`;
-}
-
 export async function recordOrderEmail(db: PoolConnection, orderId: number, type: MailType) {
-  const [order] = await rows<MailOrder>(db, `SELECT o.order_no AS orderNo, u.email, u.nickname, o.payable_amount_cents AS payableAmountCents,
-    o.shipping_carrier AS shippingCarrier, o.tracking_no AS trackingNo, o.address_snapshot_json AS address,
-    o.completed_at AS completedAt, u.member_tier AS memberTier, u.total_spent_cents AS totalSpentCents
+  const [order] = await rows<MailOrder>(db, `SELECT o.order_no AS orderNo, u.email, u.nickname,
+    o.payment_method AS paymentMethod,
+    o.subtotal_cents AS subtotalCents,
+    o.coupon_code AS couponCode,
+    o.coupon_discount_cents AS couponDiscountCents,
+    o.member_discount_cents AS memberDiscountCents,
+    o.shipping_fee_cents AS shippingFeeCents,
+    o.payable_amount_cents AS payableAmountCents,
+    o.paid_at AS paidAt,
+    o.shipped_at AS shippedAt,
+    o.completed_at AS completedAt,
+    o.shipping_carrier AS shippingCarrier,
+    o.tracking_no AS trackingNo,
+    o.address_snapshot_json AS address,
+    u.member_tier AS memberTier,
+    u.total_spent_cents AS totalSpentCents
     FROM lm_orders o JOIN lm_users u ON u.id = o.user_id WHERE o.id = ?`, [orderId]);
-  const items = await rows<MailItem>(db,
-    "SELECT product_title AS title, spec_summary AS spec, quantity FROM lm_order_items WHERE order_id = ? ORDER BY id", [orderId]);
+  const items = await rows<OrderEmailItem>(db,
+    `SELECT product_title AS title, spec_summary AS spec, quantity,
+      unit_price_cents AS unitPriceCents, subtotal_cents AS subtotalCents
+     FROM lm_order_items WHERE order_id = ? ORDER BY id`, [orderId]);
   const mock = configuredMode === "mock";
   const result = await write(db, `INSERT INTO lm_email_outbox
     (order_id, recipient_email, email_type, subject, html_body, delivery_mode, status, error_message)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  [orderId, order.email, type, subjects[type], renderEmail(type, order, items),
+  [orderId, order.email, type, subjects[type], renderOrderEmail(type, order, items),
     mock ? "MOCK" : "SMTP", mock ? "MOCKED" : "FAILED", mock ? null : "等待投递"]);
   return mock ? undefined : result.insertId;
 }

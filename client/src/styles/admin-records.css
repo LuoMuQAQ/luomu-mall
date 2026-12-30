@@ -1286,7 +1286,7 @@ a.adr-log-person:hover > span:first-child {
 }
 
 /* ------------------------------------------------------------------ *
- * 10. 邮件记录与隔离预览
+ * 10. 邮件记录
  * ------------------------------------------------------------------ */
 
 .adr-status-filter {
@@ -1358,39 +1358,6 @@ a.adr-log-person:hover > span:first-child {
 
 .adr-state-cell > small:empty {
   display: none;
-}
-
-.adr-mail-summary {
-  display: grid;
-  gap: 4px;
-  padding-bottom: 18px;
-  border-bottom: 1px solid var(--lm-line);
-}
-
-.adr-mail-subject {
-  color: var(--lm-ink);
-  font-size: var(--lm-title-sm);
-  font-weight: var(--lm-weight-semi);
-  line-height: var(--lm-leading-title);
-  overflow-wrap: anywhere;
-}
-
-.adr-mailbox {
-  width: 100%;
-  max-width: 640px;
-  overflow: hidden;
-  border: 1px solid var(--lm-line);
-  border-radius: var(--lm-radius-sm);
-  background: var(--lm-surface);
-}
-
-.adr-mailbox > iframe {
-  display: block;
-  width: 100%;
-  height: 420px;
-  min-height: 0;
-  border: 0;
-  background: var(--lm-surface);
 }
 
 /* ------------------------------------------------------------------ *
@@ -1576,9 +1543,6 @@ a.adr-log-person:hover > span:first-child {
   .adr-todo-item {
     padding-inline: 14px;
   }
-  .adr-mailbox > iframe {
-    height: 360px;
-  }
   .adr-review-shots img {
     width: 82px;
     height: 82px;
@@ -1591,8 +1555,7 @@ a.adr-log-person:hover > span:first-child {
 
 @media (max-width: 375px) {
   .adr-todo-head h2,
-  .adr-customer-id > strong,
-  .adr-mail-subject {
+  .adr-customer-id > strong {
     font-size: var(--lm-text-lg);
   }
   .adr-todo-count {

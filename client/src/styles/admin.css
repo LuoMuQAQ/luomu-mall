@@ -769,14 +769,6 @@
   border-top: 1px solid var(--lm-line);
 }
 
-.adm-mail-frame {
-  width: 100%;
-  min-height: 320px;
-  border: 1px solid var(--lm-line);
-  border-radius: var(--lm-radius-sm);
-  background: var(--lm-surface);
-}
-
 /* Responsive Admin */
 @media (max-width: 1120px) {
   .adm-shell {

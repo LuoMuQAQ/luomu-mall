@@ -3068,6 +3068,404 @@ async function main() {
       }
     }
   });
+
+  await runScenario("P3-admin-orders-sync", "双标签页后台待付款/待发货计数同步、竞态、失败与草稿保留", async (scenario) => {
+    const adminContext = await tabContext();
+    const adminPage = await adminContext.newPage();
+    const buyerContext = await tabContext();
+    const buyerPage = await buyerContext.newPage();
+    const createdOrders = [];
+    let tempProductId;
+    let tempSkuId;
+    let tempUser;
+    let tempAddrId;
+    let adminToken;
+    try {
+      // 准备隔离商品、临时顾客和一笔未过期的基线待付款订单，保证基线待付款 >= 1。
+      const [cat] = await rows("SELECT id FROM lm_categories ORDER BY id LIMIT 1");
+      const prodRes = await rows(
+        "INSERT INTO lm_products (category_id, spu_code, title, brand, description, status) VALUES (?, ?, ?, 'QA6', '计数同步商品', 'ON_SALE')",
+        [cat.id, `QA6-SYNC-${stamp}`, `QA6 计数同步商品 ${stamp}`],
+      );
+      tempProductId = prodRes.insertId;
+      const skuRes = await rows(
+        "INSERT INTO lm_product_skus (product_id, sku_code, spec_json, spec_summary, price_cents, cost_cents, stock) VALUES (?, ?, JSON_OBJECT('颜色','米白'), '米白', 29400, 10000, 10)",
+        [tempProductId, `QA6-SYNC-S-${stamp}`],
+      );
+      tempSkuId = skuRes.insertId;
+      tempUser = await createTabUser("sync", `计数测试${stamp}`.slice(0, 20));
+      const buyerToken = await createSessionToken(tempUser.id);
+      const addrRes = await rows(
+        "INSERT INTO lm_addresses (user_id, recipient_name, phone, province, city, district, detail, is_default) VALUES (?, '松间', '00000000000', '广东省', '广州市', '天河区', '虚拟演示地址 101 室', 1)",
+        [tempUser.id],
+      );
+      tempAddrId = addrRes.insertId;
+      const [adminRow] = await rows("SELECT id FROM lm_users WHERE email = 'admin@luomu.demo' LIMIT 1");
+      adminToken = await createSessionToken(adminRow.id);
+      await adminContext.addCookies([{
+        name: "lm_admin_session",
+        value: adminToken,
+        domain: "127.0.0.1",
+        path: "/api/admin",
+        httpOnly: true,
+        sameSite: "Lax",
+      }]);
+      await setStoreCookie(buyerContext, buyerToken);
+
+      // 创建一笔基线待付款订单（不立即付款，确保待付款基线至少为 1）。
+      await buyerPage.goto(WEB + "/", { waitUntil: "domcontentloaded" });
+      const placeOrder = async () => {
+        const res = await fetch(API + "/orders", {
+          method: "POST",
+          headers: { Cookie: `lm_session=${buyerToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ addressId: tempAddrId, skuId: tempSkuId, quantity: 1 }),
+        });
+        const data = await res.json();
+        assert.equal(res.status, 201, `下单应成功：${JSON.stringify(data)}`);
+        createdOrders.push(data);
+        return data;
+      };
+      await placeOrder();
+
+      // 标签页 1 打开后台订单页并记录基线。
+      await adminPage.goto(WEB + "/admin/orders", { waitUntil: "networkidle" });
+      await adminPage.locator(".adr-todo-count").first().waitFor({ state: "visible" });
+      const readCounts = async () => {
+        const texts = await adminPage.locator(".adr-todo-count").allInnerTexts();
+        return { toShip: texts[0].trim(), toPay: texts[1].trim() };
+      };
+      const baseCounts = await readCounts();
+      const baseToShip = Number(baseCounts.toShip.replace(/,/g, ""));
+      const baseToPay = Number(baseCounts.toPay.replace(/,/g, ""));
+      assert(Number.isFinite(baseToPay) && baseToPay >= 1, `基线待付款应 >= 1，实际 ${JSON.stringify(baseCounts)}`);
+      assert(Number.isFinite(baseToShip), `基线待发货应为数字，实际 ${JSON.stringify(baseCounts)}`);
+
+      // 标签页 2 新下单 -> 返回原后台按订单号筛选（不刷新网页）。
+      const targetOrder = await placeOrder();
+      await adminPage.locator('input[name="keyword"]').fill(targetOrder.orderNo);
+      await adminPage.locator('form.adm-filters button[type="submit"]').click();
+      await adminPage.locator(`button:has-text("${targetOrder.orderNo}")`).waitFor({ state: "visible" });
+      await waitFor(async () => {
+        const c = await readCounts();
+        return c.toPay === String(baseToPay + 1) && c.toShip === String(baseToShip);
+      }, `按单号筛选后应显示全局待付款 ${baseToPay + 1}、待发货 ${baseToShip}`, 10_000);
+      assert.equal(await adminPage.locator("tbody tr").count(), 1, "表格仅筛出 1 行但顶部仍是全局总数");
+      await adminPage.screenshot({ path: join(outDir, "p3-admin-orders-filtered-count.png") });
+
+      // 重复提交相同筛选条件也应重新请求列表与两项计数。
+      let repeatList = 0;
+      let repeatPay = 0;
+      let repeatShip = 0;
+      const countListener = (req) => {
+        if (req.method() !== "GET") return;
+        const u = new URL(req.url());
+        if (u.pathname !== "/api/admin/orders") return;
+        if (u.searchParams.get("status") === "PENDING_PAYMENT" && u.searchParams.get("pageSize") === "1") repeatPay += 1;
+        else if (u.searchParams.get("status") === "PAID" && u.searchParams.get("pageSize") === "1") repeatShip += 1;
+        else repeatList += 1;
+      };
+      adminPage.on("request", countListener);
+      await adminPage.locator('form.adm-filters button[type="submit"]').click();
+      await waitFor(() => repeatList >= 1 && repeatPay >= 1 && repeatShip >= 1, "重复提交相同条件应刷新列表与计数", 10_000);
+      await adminPage.waitForTimeout(200);
+      adminPage.off("request", countListener);
+
+      // 无匹配筛选不改变全局计数；清空条件刷新最新数据。
+      await adminPage.locator('input[name="keyword"]').fill(`NO-MATCH-${stamp}`);
+      await adminPage.locator('form.adm-filters button[type="submit"]').click();
+      await adminPage.locator('td.adm-empty-cell:has-text("没有符合当前条件的订单")').waitFor({ state: "visible" });
+      assert.equal((await readCounts()).toPay, String(baseToPay + 1));
+      await adminPage.locator('button:has-text("清除条件")').click();
+      await waitFor(async () => (await adminPage.locator("tbody tr").count()) > 1, "清空条件恢复列表", 10_000);
+
+      // 顾客模拟付款 -> 触发 visibilitychange + focus 合并刷新，待付款回到基线、待发货 +1。
+      const payRes = await fetch(`${API}/orders/${targetOrder.orderNo}/pay`, {
+        method: "POST",
+        headers: { Cookie: `lm_session=${buyerToken}` },
+      });
+      assert.equal(payRes.status, 200, "模拟付款应成功");
+      let burstList = 0;
+      let burstPay = 0;
+      let burstShip = 0;
+      const burstListener = (req) => {
+        if (req.method() !== "GET") return;
+        const u = new URL(req.url());
+        if (u.pathname !== "/api/admin/orders") return;
+        if (u.searchParams.get("status") === "PENDING_PAYMENT" && u.searchParams.get("pageSize") === "1") burstPay += 1;
+        else if (u.searchParams.get("status") === "PAID" && u.searchParams.get("pageSize") === "1") burstShip += 1;
+        else burstList += 1;
+      };
+      adminPage.on("request", burstListener);
+      await adminPage.evaluate(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("focus"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(async () => {
+        const c = await readCounts();
+        return c.toPay === String(baseToPay) && c.toShip === String(baseToShip + 1);
+      }, `付款后自动同步应为待付款 ${baseToPay}、待发货 ${baseToShip + 1}`, 10_000);
+      await adminPage.waitForTimeout(250);
+      adminPage.off("request", burstListener);
+      assert.equal(burstList, 1, `同轮聚焦/可见事件应合并为 1 次列表刷新，实际 ${burstList}`);
+      assert.equal(burstPay, 1, `同轮聚焦/可见事件应合并为 1 次待付款刷新，实际 ${burstPay}`);
+      assert.equal(burstShip, 1, `同轮聚焦/可见事件应合并为 1 次待发货刷新，实际 ${burstShip}`);
+
+      // 自动刷新保留当前页码与正在填写的物流草稿，发货后待发货回到基线。
+      const nextBtn = adminPage.locator('button[aria-label="下一页"]');
+      if (!(await nextBtn.isDisabled())) {
+        await nextBtn.click();
+        await waitFor(async () => (await adminPage.locator(".adm-paging-ctrls span").innerText()).includes("第 2 页"), "翻至第 2 页", 10_000);
+        await adminPage.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await adminPage.waitForTimeout(300);
+        assert((await adminPage.locator(".adm-paging-ctrls span").innerText()).includes("第 2 页"), "自动刷新应保留第 2 页");
+      }
+      await adminPage.locator('button.adr-todo-item:has-text("待发货")').click();
+      await adminPage.locator(`button:has-text("${targetOrder.orderNo}")`).waitFor({ state: "visible" });
+      await adminPage.locator(`button[aria-label="查看订单 ${targetOrder.orderNo}"]`).click();
+      await adminPage.locator(".adr-drawer--order").waitFor({ state: "visible" });
+      await adminPage.locator('.adr-drawer--order input[name="carrier"]').fill("模拟物流草稿");
+      await adminPage.locator('.adr-drawer--order input[name="trackingNo"]').fill(`DRAFT-${stamp}`);
+      await adminPage.evaluate(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      await adminPage.waitForTimeout(300);
+      assert.equal(await adminPage.locator('.adr-drawer--order input[name="carrier"]').inputValue(), "模拟物流草稿", "自动刷新应保留快递公司草稿");
+      assert.equal(await adminPage.locator('.adr-drawer--order input[name="trackingNo"]').inputValue(), `DRAFT-${stamp}`, "自动刷新应保留运单号草稿");
+      await adminPage.locator('.adr-drawer--order button:has-text("确认发货")').click();
+      await waitFor(async () => {
+        const c = await readCounts();
+        return c.toShip === String(baseToShip) && c.toPay === String(baseToPay);
+      }, `发货后应回到基线待发货 ${baseToShip}、待付款 ${baseToPay}`, 10_000);
+      await adminPage.locator('button[aria-label="关闭抽屉"]').click();
+
+      // 延迟响应竞态：旧请求返回 0 但晚到，新请求先返回真实计数，旧响应不得覆盖新结果。
+      const staleGate = deferred();
+      let payReqIndex = 0;
+      await adminPage.route("**/api/admin/orders?status=PENDING_PAYMENT&pageSize=1", async (route) => {
+        payReqIndex += 1;
+        if (payReqIndex === 1) {
+          await staleGate.promise;
+          try {
+            await route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({ items: [], total: 0, page: 1, pageSize: 1, totalPages: 0 }),
+            });
+          } catch {
+            /* 请求已被前端 AbortController 中止，忽略路由收尾错误 */
+          }
+          return;
+        }
+        await route.continue();
+      });
+      await adminPage.locator('button.adr-todo-item:has-text("待付款")').click();
+      await waitFor(() => payReqIndex >= 1, "已拦截第 1 次延迟待付款请求", 5_000);
+      await adminPage.locator('button.adr-todo-item:has-text("待发货")').click();
+      await waitFor(async () => payReqIndex >= 2 && (await readCounts()).toPay === String(baseToPay), "第 2 次最新请求返回真实基线", 10_000);
+      staleGate.resolve();
+      await adminPage.waitForTimeout(300);
+      assert.equal((await readCounts()).toPay, String(baseToPay), "迟到的旧计数 0 不得覆盖最新结果");
+      await adminPage.unroute("**/api/admin/orders?status=PENDING_PAYMENT&pageSize=1");
+
+      // 计数请求失败不能误显示为 0，显示占位并支持重试恢复。
+      await adminPage.route("**/api/admin/orders?status=PENDING_PAYMENT&pageSize=1", (route) =>
+        route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "模拟服务异常" }) }),
+      );
+      await adminPage.locator('button.adr-todo-item:has-text("待付款")').click();
+      await waitFor(async () => (await readCounts()).toPay === "—", "计数失败时应显示占位符而不是 0", 10_000);
+      await adminPage.locator('.adr-todo [role="alert"]:has-text("待付款数量刷新失败")').waitFor({ state: "visible" });
+      await adminPage.unroute("**/api/admin/orders?status=PENDING_PAYMENT&pageSize=1");
+      await adminPage.locator('.adr-todo button:has-text("重试")').click();
+      await waitFor(async () => (await readCounts()).toPay === String(baseToPay), "点击重试后恢复实际待付款计数", 10_000);
+
+      check(scenario, "ordersSync", {
+        baseToShip, baseToPay,
+        repeatRequests: { repeatList, repeatPay, repeatShip },
+        burstRequests: { burstList, burstPay, burstShip },
+        finalCounts: await readCounts(),
+      });
+    } finally {
+      await adminContext.close();
+      await buyerContext.close();
+      try {
+        for (const order of createdOrders) {
+          for (const t of ["lm_email_outbox", "lm_order_events", "lm_order_items", "lm_purchase_logs", "lm_order_item_category_snapshots"]) {
+            if (t === "lm_order_item_category_snapshots") {
+              await rows("DELETE s FROM lm_order_item_category_snapshots s JOIN lm_order_items i ON i.id = s.order_item_id WHERE i.order_id = ?", [order.id]).catch(() => {});
+            } else {
+              await rows(`DELETE FROM ${t} WHERE order_id = ?`, [order.id]);
+            }
+          }
+          await rows("DELETE FROM lm_orders WHERE id = ?", [order.id]);
+        }
+        if (tempAddrId) await rows("DELETE FROM lm_addresses WHERE id = ?", [tempAddrId]);
+        if (tempUser) {
+          await rows("DELETE FROM lm_user_sessions WHERE user_id = ?", [tempUser.id]);
+          await rows("DELETE FROM lm_users WHERE id = ?", [tempUser.id]);
+        }
+        if (adminToken) {
+          await rows("DELETE FROM lm_user_sessions WHERE token_hash = ?", [createHash("sha256").update(adminToken).digest("hex")]);
+        }
+        if (tempSkuId) await rows("DELETE FROM lm_product_skus WHERE id = ?", [tempSkuId]);
+        if (tempProductId) await rows("DELETE FROM lm_products WHERE id = ?", [tempProductId]);
+      } catch {
+        /* 清理失败不影响隔离库 */
+      }
+    }
+  });
+
+  await runScenario("P3-admin-completed-copy-and-no-mail-preview", "已完成订单评价提示文案准确，且前后台已移除站内邮件预览", async (scenario) => {
+    const adminContext = await tabContext();
+    const adminPage = await adminContext.newPage();
+    const buyerContext = await tabContext();
+    const buyerPage = await buyerContext.newPage();
+    const orderIds = [];
+    let tempProductId;
+    let tempSkuId;
+    let tempUser;
+    let tempAddrId;
+    let adminToken;
+    try {
+      const [cat] = await rows("SELECT id FROM lm_categories ORDER BY id LIMIT 1");
+      const prodRes = await rows(
+        "INSERT INTO lm_products (category_id, spu_code, title, brand, description, status) VALUES (?, ?, ?, '落木', '完成订单与邮件验收商品', 'ON_SALE')",
+        [cat.id, `QA6-MAIL-${stamp}`, `晨光调光台灯验收 ${stamp}`],
+      );
+      tempProductId = prodRes.insertId;
+      const skuRes = await rows(
+        "INSERT INTO lm_product_skus (product_id, sku_code, spec_json, spec_summary, price_cents, cost_cents, stock) VALUES (?, ?, JSON_OBJECT('颜色','米白'), '米白', 29400, 10000, 10)",
+        [tempProductId, `QA6-MAIL-S-${stamp}`],
+      );
+      tempSkuId = skuRes.insertId;
+      tempUser = await createTabUser("mail", "松间");
+      await rows("UPDATE lm_users SET member_tier = 'BRONZE', total_spent_cents = 49000 WHERE id = ?", [tempUser.id]);
+      const buyerToken = await createSessionToken(tempUser.id);
+      const addrRes = await rows(
+        "INSERT INTO lm_addresses (user_id, recipient_name, phone, province, city, district, detail, is_default) VALUES (?, '松间', '00000000000', '广东省', '广州市', '天河区', '课程演示区 1 号楼 101 室', 1)",
+        [tempUser.id],
+      );
+      tempAddrId = addrRes.insertId;
+      const [adminRow] = await rows("SELECT id FROM lm_users WHERE email = 'admin@luomu.demo' LIMIT 1");
+      adminToken = await createSessionToken(adminRow.id);
+      await adminContext.addCookies([{
+        name: "lm_admin_session", value: adminToken, domain: "127.0.0.1", path: "/api/admin", httpOnly: true, sameSite: "Lax",
+      }]);
+      await setStoreCookie(buyerContext, buyerToken);
+
+      const makeCompleted = async (reviewMode) => {
+        const created = await fetch(API + "/orders", {
+          method: "POST",
+          headers: { Cookie: `lm_session=${buyerToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ addressId: tempAddrId, skuId: tempSkuId, quantity: 1 }),
+        }).then((r) => r.json());
+        orderIds.push(created.id);
+        await fetch(`${API}/orders/${created.orderNo}/pay`, { method: "POST", headers: { Cookie: `lm_session=${buyerToken}` } });
+        await fetch(`${API}/admin/orders/${created.orderNo}/ship`, {
+          method: "POST",
+          headers: { Cookie: `lm_admin_session=${adminToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ carrier: "模拟物流", trackingNo: `LMTEST-${reviewMode}-${stamp}` }),
+        });
+        const completed = await fetch(`${API}/orders/${created.orderNo}/confirm-delivery`, {
+          method: "POST", headers: { Cookie: `lm_session=${buyerToken}` },
+        }).then((r) => r.json());
+        if (reviewMode === "visible" || reviewMode === "hidden") {
+          const rev = await fetch(`${API}/orders/${created.orderNo}/items/${completed.items[0].id}/review`, {
+            method: "POST",
+            headers: { Cookie: `lm_session=${buyerToken}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ rating: 5, content: `QA6 评价 ${reviewMode}`, isAnonymous: true }),
+          }).then((r) => r.json());
+          if (reviewMode === "hidden") {
+            await fetch(`${API}/admin/reviews/${rev.id}`, {
+              method: "PATCH",
+              headers: { Cookie: `lm_admin_session=${adminToken}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ isVisible: false }),
+            });
+          }
+        }
+        return completed;
+      };
+
+      const expectedCopy = "订单已完成。下方可查看关联邮件，顾客评价请前往「评价管理」查看。";
+      const visibleOrder = await makeCompleted("visible");
+      const hiddenOrder = await makeCompleted("hidden");
+      const noneOrder = await makeCompleted("none");
+      for (const order of [visibleOrder, hiddenOrder, noneOrder]) {
+        await adminPage.goto(`${WEB}/admin/orders?order=${order.orderNo}`, { waitUntil: "networkidle" });
+        await adminPage.locator(".adr-drawer--order").waitFor({ state: "visible" });
+        const hint = await adminPage.locator(".adr-section--idle .adr-help").innerText();
+        assert.equal(hint.trim(), expectedCopy, `订单 ${order.orderNo} 提示文案应准确`);
+        const headings = await adminPage.locator(".adr-drawer--order .adr-section h3").allInnerTexts();
+        assert.equal(headings.at(-1), "关联邮件", "详情下方仍应以关联邮件结束，不新增评价面板");
+        assert(!headings.some((h) => h.includes("评价")), "不应新增评价面板");
+      }
+
+      // 顾客端与管理端均保留邮件发送记录，但不再提供站内预览按钮、弹窗/抽屉或 iframe。
+      await buyerPage.goto(`${WEB}/orders/${visibleOrder.orderNo}`, { waitUntil: "networkidle" });
+      await buyerPage.locator(".acc-mail").first().waitFor({ state: "visible" });
+      assert.equal(await buyerPage.locator(".acc-mail").count(), 3, "顾客端应展示 3 条关联邮件记录");
+      assert.equal(await buyerPage.locator('button:has-text("预览邮件")').count(), 0, "顾客端不应存在预览邮件按钮");
+      assert.equal(await buyerPage.locator("iframe").count(), 0, "顾客端不应存在邮件 iframe");
+
+      await adminPage.goto(`${WEB}/admin/emails`, { waitUntil: "networkidle" });
+      const targetMailRow = adminPage.locator("tbody tr", { hasText: visibleOrder.orderNo }).filter({ hasText: "收货通知" });
+      await targetMailRow.waitFor({ state: "visible" });
+      assert.equal(await adminPage.locator('button:has-text("预览")').count(), 0, "管理端邮件记录不应存在预览按钮");
+      assert.equal(await adminPage.locator("iframe").count(), 0, "管理端邮件记录不应存在邮件 iframe");
+
+      // 核对落库邮件正文仍按新模板生成（含北京时间与中文等级），且历史旧邮件保留原文。
+      const [dbMail] = await rows(
+        "SELECT id, html_body AS html FROM lm_email_outbox WHERE order_id = ? AND email_type = 'DELIVERY_CONFIRM' ORDER BY id DESC LIMIT 1",
+        [visibleOrder.id],
+      );
+      assert(dbMail.html.includes("白银会员") && dbMail.html.includes("（北京时间）"), "落库收货邮件应含中文等级和北京时间");
+      assert(!/\b(BRONZE|SILVER|GOLD)\b/.test(dbMail.html), "落库收货邮件不应包含内部枚举");
+
+      const [legacy] = await rows("SELECT id, html_body AS html FROM lm_email_outbox WHERE html_body LIKE '%用于本地预览%' LIMIT 1");
+      if (legacy) {
+        const legacyRes = await fetch(`${API}/admin/emails/${legacy.id}`, {
+          headers: { Cookie: `lm_admin_session=${adminToken}` },
+        }).then((r) => r.json());
+        assert.equal(legacyRes.html, legacy.html, "历史旧邮件应保留原文可读");
+      }
+
+      check(scenario, "completedCopyAndNoPreview", {
+        expectedCopy,
+        orders: [visibleOrder.orderNo, hiddenOrder.orderNo, noneOrder.orderNo],
+        storeMailRows: 3,
+        storePreviewButtons: 0,
+        adminPreviewButtons: 0,
+        legacyPreserved: Boolean(legacy),
+      });
+    } finally {
+      await adminContext.close();
+      await buyerContext.close();
+      try {
+        for (const oid of orderIds) {
+          await rows("DELETE FROM lm_reviews WHERE order_id = ?", [oid]);
+          await rows("DELETE FROM lm_email_outbox WHERE order_id = ?", [oid]);
+          await rows("DELETE FROM lm_order_events WHERE order_id = ?", [oid]);
+          await rows("DELETE s FROM lm_order_item_category_snapshots s JOIN lm_order_items i ON i.id = s.order_item_id WHERE i.order_id = ?", [oid]).catch(() => {});
+          await rows("DELETE FROM lm_order_items WHERE order_id = ?", [oid]);
+          await rows("DELETE FROM lm_purchase_logs WHERE order_id = ?", [oid]);
+          await rows("DELETE FROM lm_orders WHERE id = ?", [oid]);
+        }
+        if (tempAddrId) await rows("DELETE FROM lm_addresses WHERE id = ?", [tempAddrId]);
+        if (tempUser) {
+          await rows("DELETE FROM lm_user_sessions WHERE user_id = ?", [tempUser.id]);
+          await rows("DELETE FROM lm_users WHERE id = ?", [tempUser.id]);
+        }
+        if (adminToken) {
+          await rows("DELETE FROM lm_user_sessions WHERE token_hash = ?", [createHash("sha256").update(adminToken).digest("hex")]);
+        }
+        if (tempSkuId) await rows("DELETE FROM lm_product_skus WHERE id = ?", [tempSkuId]);
+        if (tempProductId) await rows("DELETE FROM lm_products WHERE id = ?", [tempProductId]);
+      } catch {
+        /* 清理失败不影响隔离库 */
+      }
+    }
+  });
 }
 
 try {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { ChevronRight, Clock, Eye, EyeOff, Search } from "lucide-react";
 import { useSearchParams } from "react-router";
@@ -317,7 +317,7 @@ function OrderDrawerBody({
             {order.status === "SHIPPED"
               ? "货物已发出，等待顾客确认收货。物流信息见下方。"
               : order.status === "COMPLETED"
-                ? "订单已完成，评价与邮件记录见下方。"
+                ? "订单已完成。下方可查看关联邮件，顾客评价请前往「评价管理」查看。"
                 : `订单已取消${order.cancelReason ? `：${order.cancelReason}` : ""}；库存与优惠名额已回滚，无需继续操作。`}
           </p>
         </section>
@@ -459,10 +459,58 @@ export function OrdersPage() {
     filters.status && `状态「${orderStatuses[filters.status as OrderStatusKey] ?? filters.status}」`,
     (filters.from || filters.to) && `下单日期 ${filters.from || "不限"} 至 ${filters.to || "不限"}`,
   ]);
-  const count = (resource: { data?: Page<Order> }) =>
-    resource.data ? number(resource.data.total) : "—";
+  const count = (resource: { data?: Page<Order>; error?: string }) =>
+    resource.error ? "—" : resource.data ? number(resource.data.total) : "—";
+  const countError =
+    toShip.error && toPay.error
+      ? "待发货和待付款数量刷新失败，请重试。"
+      : toShip.error
+        ? "待发货数量刷新失败，请重试。"
+        : toPay.error
+          ? "待付款数量刷新失败，请重试。"
+          : undefined;
+  const autoTimer = useRef<number | null>(null);
+  const clearAutoTimer = useCallback(() => {
+    if (autoTimer.current !== null) {
+      window.clearTimeout(autoTimer.current);
+      autoTimer.current = null;
+    }
+  }, []);
+  const reloadCounts = useCallback(() => {
+    clearAutoTimer();
+    void toShip.reload();
+    void toPay.reload();
+  }, [clearAutoTimer, toShip.reload, toPay.reload]);
+  const reloadListAndCounts = useCallback(() => {
+    clearAutoTimer();
+    void list.reload();
+    void toShip.reload();
+    void toPay.reload();
+  }, [clearAutoTimer, list.reload, toShip.reload, toPay.reload]);
+
+  useEffect(() => {
+    const scheduleAutoRefresh = () => {
+      if (document.visibilityState === "hidden") return;
+      if (autoTimer.current !== null) return;
+      autoTimer.current = window.setTimeout(() => {
+        autoTimer.current = null;
+        if (document.visibilityState === "hidden") return;
+        void list.reload();
+        void toShip.reload();
+        void toPay.reload();
+      }, 60);
+    };
+    window.addEventListener("focus", scheduleAutoRefresh);
+    document.addEventListener("visibilitychange", scheduleAutoRefresh);
+    return () => {
+      clearAutoTimer();
+      window.removeEventListener("focus", scheduleAutoRefresh);
+      document.removeEventListener("visibilitychange", scheduleAutoRefresh);
+    };
+  }, [clearAutoTimer, list.reload, toShip.reload, toPay.reload]);
 
   function refresh() {
+    clearAutoTimer();
     void detail.reload();
     void list.reload();
     void toShip.reload();
@@ -470,15 +518,28 @@ export function OrdersPage() {
   }
 
   function applyFilters(values: Record<string, string>) {
+    clearAutoTimer();
+    const next: Record<string, string> = {};
+    for (const [key, value] of Object.entries(values)) {
+      if (value) next[key] = value;
+    }
+    const sameListQuery = query({ ...next, page: 1 }) === query({ ...filters, page });
     setPage(1);
     setSweepResult("");
-    setFilters(values);
+    setFilters(next);
+    if (sameListQuery) void list.reload();
+    reloadCounts();
   }
 
   function quickFilter(status: OrderStatusKey) {
+    clearAutoTimer();
+    const next = { status };
+    const sameListQuery = query({ ...next, page: 1 }) === query({ ...filters, page });
     setPage(1);
     setSweepResult("");
-    setFilters({ status });
+    setFilters(next);
+    if (sameListQuery) void list.reload();
+    reloadCounts();
   }
 
   return (
@@ -497,9 +558,7 @@ export function OrdersPage() {
                   const result = await api<{ expired: number; failed: number }>("/admin/orders/expire", {
                     method: "POST",
                   });
-                  list.reload();
-                  toShip.reload();
-                  toPay.reload();
+                  reloadListAndCounts();
                   if (result.failed) {
                     throw new Error(
                       `已关闭 ${result.expired} 笔超时订单，另有 ${result.failed} 笔未能关闭，请稍后重试。`,
@@ -559,6 +618,14 @@ export function OrdersPage() {
               <ChevronRight size={16} strokeWidth={1.7} aria-hidden="true" />
             </button>
           </div>
+          {countError && (
+            <div className="adr-conditions" role="alert">
+              <span>{countError}</span>
+              <button type="button" className="adm-text-btn" onClick={reloadCounts}>
+                重试
+              </button>
+            </div>
+          )}
         </div>
 
         <FilterForm key={filterKey} apply={applyFilters}>
@@ -934,13 +1001,9 @@ type Mail = {
 export function EmailsPage() {
   const [status, setStatus] = useState<MailFilterValue>("");
   const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState<number | null>(null);
   const list = useResource<Page<Mail>>("/admin/emails" + query({ status, page }), {
     keepPreviousData: true,
   });
-  const detail = useResource<Mail & { html: string }>(
-    selected === null ? null : "/admin/emails/" + selected,
-  );
   const sent = useResource<Page<Mail>>("/admin/emails" + query({ status: "SENT", pageSize: 1 }), {
     keepPreviousData: true,
   });
@@ -955,7 +1018,6 @@ export function EmailsPage() {
 
   function reloadAll() {
     void list.reload();
-    void detail.reload();
     void sent.reload();
     void mocked.reload();
     void failed.reload();
@@ -987,8 +1049,8 @@ export function EmailsPage() {
     <div className="adr-page">
       <PageHead title="邮件记录" />
       <Feedback
-        error={selected === null ? action.error : undefined}
-        notice={selected === null && retryStatus ? "重发结果：" + retryStatus : undefined}
+        error={action.error}
+        notice={retryStatus ? "重发结果：" + retryStatus : undefined}
       />
 
       <section className="adr-sheet adr-sheet--emails" aria-label="邮件记录">
@@ -1040,25 +1102,17 @@ export function EmailsPage() {
                       {mail.status === "MOCKED"
                         ? "未真实发送"
                         : mail.status === "FAILED"
-                          ? "可重发"
+                          ? mail.errorMessage
+                            ? `可重发 · ${mail.errorMessage}`
+                            : "可重发"
                           : mail.deliveryMode === "SMTP"
                             ? "SMTP"
                             : ""}
                     </small>
                   </span>,
                   date(mail.createdAt),
-                  <div className="adr-row-actions" key="actions">
-                    <button
-                      type="button"
-                      className="adm-text-btn"
-                      onClick={() => {
-                        setRetryStatus("");
-                        setSelected(mail.id);
-                      }}
-                    >
-                      预览
-                    </button>
-                    {mail.status === "FAILED" && (
+                  mail.status === "FAILED" ? (
+                    <div className="adr-row-actions" key="actions">
                       <button
                         type="button"
                         className="adm-text-btn danger"
@@ -1067,8 +1121,12 @@ export function EmailsPage() {
                       >
                         重发
                       </button>
-                    )}
-                  </div>,
+                    </div>
+                  ) : (
+                    <span className="adr-empty-line" key="actions">
+                      —
+                    </span>
+                  ),
                 ])}
               />
               <Paging result={list.data} setPage={setPage} />
@@ -1076,88 +1134,6 @@ export function EmailsPage() {
           )}
         </Progress>
       </section>
-
-      {selected !== null && (
-        <Drawer key={selected} size="md" title={`邮件预览 #${selected}`} close={() => setSelected(null)}>
-          <Progress {...detail} retry={detail.reload}>
-            {detail.data && detail.data.id === selected && (
-              <div className="adr-drawer adr-drawer--mail">
-                <div className="adr-mail-summary">
-                  <span className="adr-kicker">{mailTypes[detail.data.type] ?? "邮件"}</span>
-                  <strong className="adr-mail-subject">{detail.data.subject}</strong>
-                </div>
-                <dl className="adr-facts">
-                  <div>
-                    <dt>收件人</dt>
-                    <dd className="adr-wrap">{detail.data.recipient}</dd>
-                  </div>
-                  <div>
-                    <dt>订单号</dt>
-                    <dd className="adr-mono">{detail.data.orderNo}</dd>
-                  </div>
-                  <div>
-                    <dt>投递状态</dt>
-                    <dd>
-                      <RecordState
-                        value={detail.data.status}
-                        label={mailStatusLabels[detail.data.status]}
-                      />
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>发送方式</dt>
-                    <dd>{detail.data.deliveryMode === "MOCK" ? "模拟通道（未出网）" : detail.data.deliveryMode}</dd>
-                  </div>
-                  <div>
-                    <dt>记录时间</dt>
-                    <dd>{date(detail.data.createdAt)}</dd>
-                  </div>
-                  <div>
-                    <dt>投递时间</dt>
-                    <dd>{detail.data.sentAt ? date(detail.data.sentAt) : "未真实发送"}</dd>
-                  </div>
-                  <div>
-                    <dt>重试次数</dt>
-                    <dd>{number(detail.data.retryCount)}</dd>
-                  </div>
-                </dl>
-
-                {detail.data.errorMessage && (
-                  <p className="adr-note adr-note--danger">投递失败原因：{detail.data.errorMessage}</p>
-                )}
-
-                <section className="adr-section adr-section--first">
-                  <h3>邮件正文</h3>
-                  <p className="adr-help">
-                    以下正文在隔离的沙箱 iframe 中渲染，只用于核对内容，不会在后台页面执行脚本。
-                  </p>
-                  <div className="adr-mailbox">
-                    <iframe className="adm-mail-frame" title="邮件正文" srcDoc={detail.data.html} sandbox="" />
-                  </div>
-                </section>
-
-                {detail.data.status === "FAILED" && (
-                  <div className="adr-action-bar">
-                    <button
-                      type="button"
-                      className="adm-btn primary"
-                      disabled={action.busy || detail.refreshing}
-                      onClick={() => detail.data && retry(detail.data.id)}
-                    >
-                      重发邮件
-                    </button>
-                    <span className="adr-help">重发沿用原有收件人与正文，不会新建邮件。</span>
-                  </div>
-                )}
-                <Feedback
-                  error={action.error}
-                  notice={retryStatus ? "重发结果：" + retryStatus : undefined}
-                />
-              </div>
-            )}
-          </Progress>
-        </Drawer>
-      )}
     </div>
   );
 }

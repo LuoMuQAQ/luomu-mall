@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
-import { api, ApiError, message, useAction, useResource } from "../../lib/api";
+import { api, ApiError, message, useAction } from "../../lib/api";
 import { countdown, date, money, number, orderStatus } from "../../lib/format";
 import { CopyOrderNo, ConfirmReceipt } from "./OrderControls";
 import {
@@ -23,10 +23,10 @@ import {
   useOrderClock,
   useOrderResource,
 } from "./OrderData";
-import type { MailType, OrderDetail, OrderItem, OrderMail } from "./OrderData";
+import type { OrderDetail, OrderItem, OrderMail } from "./OrderData";
 import { OrderReview } from "./OrderReview";
 import { useStore } from "./StoreContext";
-import { ConfirmButton, Feedback, Modal, ResourceState } from "./StoreUI";
+import { ConfirmButton, Feedback, ResourceState } from "./StoreUI";
 import { ProductPhoto } from "../../components/ProductPhoto";
 
 const statusDetails = {
@@ -37,14 +37,14 @@ const statusDetails = {
   CANCELLED: { icon: CircleX, description: "该订单已关闭。" },
 };
 
-const mailTypes: Record<MailType, string> = {
+const mailTypes: Record<OrderMail["type"], string> = {
   PAYMENT_RECEIPT: "付款回执",
   SHIPMENT_CONFIRM: "发货确认",
   DELIVERY_CONFIRM: "收货确认",
 };
 const mailStatuses: Record<OrderMail["status"], string> = {
   SENT: "已发送",
-  MOCKED: "本地预览",
+  MOCKED: "本地模拟",
   FAILED: "投递未成功",
 };
 const operatorLabels = { CUSTOMER: "顾客", STAFF: "商家", ADMIN: "商家", SYSTEM: "系统" };
@@ -54,38 +54,6 @@ const successes: Record<Operation, string> = {
   cancel: "订单已取消，库存与券名额已回滚。",
   "confirm-delivery": "已确认收货，可评价本订单中的商品。",
 };
-
-function EmailPreview({
-  orderPath,
-  type,
-  onClose,
-}: {
-  orderPath: string;
-  type: MailType;
-  onClose: () => void;
-}) {
-  const preview = useResource<OrderMail & { html: string }>(`${orderPath}/emails/${type}`);
-  const email = preview.data;
-  return (
-    <Modal title={`邮件回执 · ${mailTypes[type]}`} onClose={onClose}>
-      <ResourceState loading={preview.loading} error={preview.error} retry={preview.reload} />
-      {email && (
-        <div className="acc-mail-preview">
-          <strong>{email.subject}</strong>
-          <p className="lm-muted">
-            {mailStatuses[email.status]} · {date(email.sentAt ?? email.createdAt)}
-          </p>
-          <iframe
-            title={`${email.subject} · 邮件正文`}
-            srcDoc={email.html}
-            sandbox=""
-            referrerPolicy="no-referrer"
-          />
-        </div>
-      )}
-    </Modal>
-  );
-}
 
 /**
  * 第一屏：现在是什么状态、应付或实付多少、下一步做什么。
@@ -221,7 +189,6 @@ function OrderDetails({ orderNo }: { orderNo: string }) {
   const [serverExpired, setServerExpired] = useState(false);
   const [reviewItem, setReviewItem] = useState<OrderItem>();
   const [reviewNotice, setReviewNotice] = useState("");
-  const [mailType, setMailType] = useState<MailType>();
   const order = detail.data;
 
   const recordedTypes = order?.emails.map(({ type }) => type) ?? [];
@@ -521,14 +488,6 @@ function OrderDetails({ orderNo }: { orderNo: string }) {
                     <time dateTime={email.sentAt ?? email.createdAt}>
                       {email.sentAt ? "发送于" : "生成于"} {date(email.sentAt ?? email.createdAt)}
                     </time>
-                    <button
-                      type="button"
-                      className="lm-btn compact"
-                      aria-label={`预览邮件：${email.subject}`}
-                      onClick={() => setMailType(email.type)}
-                    >
-                      预览邮件
-                    </button>
                   </li>
                 ))}
               </ul>
@@ -560,10 +519,6 @@ function OrderDetails({ orderNo }: { orderNo: string }) {
             void refresh();
           }}
         />
-      )}
-
-      {mailType && (
-        <EmailPreview orderPath={path} type={mailType} onClose={() => setMailType(undefined)} />
       )}
     </section>
   );

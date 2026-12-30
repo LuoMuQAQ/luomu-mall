@@ -391,6 +391,49 @@ test("付款、发货和收货邮件只入库一次，收货升级，收藏与�
   const { data: message } = await request(orderPath + "/emails/SHIPMENT_CONFIRM", { cookie: user.cookie });
   assert.ok(message.html.includes(shipment.trackingNo));
   assert.ok(message.html.includes(address.detail));
+  const { data: payMessage } = await request(orderPath + "/emails/PAYMENT_RECEIPT", { cookie: user.cookie });
+  const { data: deliverMessage } = await request(orderPath + "/emails/DELIVERY_CONFIRM", { cookie: user.cookie });
+  for (const [label, mail] of [["PAYMENT_RECEIPT", payMessage], ["SHIPMENT_CONFIRM", message], ["DELIVERY_CONFIRM", deliverMessage]]) {
+    assert.ok(mail.html.startsWith("<!DOCTYPE html>"), `${label} 应为完整 HTML 文档`);
+    assert.ok(mail.html.includes("落木") && mail.html.includes("LUOMU"), `${label} 应含品牌印记`);
+    assert.ok(!/\b(BRONZE|SILVER|GOLD)\b/.test(mail.html), `${label} 不得暴露内部会员枚举`);
+    assert.ok(!/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(mail.html), `${label} 不得暴露 ISO UTC 时间`);
+    assert.ok(!mail.html.includes("Invalid Date"), `${label} 不得出现 Invalid Date`);
+    assert.ok(mail.html.includes("（北京时间）"), `${label} 应注明北京时间`);
+    const preheaderMatch = mail.html.match(/class="lm-preheader"[^>]*>([\s\S]*?)<\/div>/);
+    assert.ok(preheaderMatch, `${label} 应含收件箱摘要`);
+    const preheader = preheaderMatch[1];
+    assert.ok(!preheader.includes(address.recipientName) && !preheader.includes(address.phone) &&
+      !preheader.includes(address.detail) && !preheader.includes(shipment.trackingNo), `${label} 摘要不得泄漏隐私或运单号`);
+  }
+  assert.ok(payMessage.html.includes("模拟付款") && payMessage.html.includes("未产生实际扣款"));
+  assert.ok(payMessage.html.includes("¥329.00") && payMessage.html.includes("免运费"));
+  assert.ok(!payMessage.html.includes(address.detail));
+  assert.ok(message.html.indexOf(shipment.trackingNo) < message.html.indexOf("商品明细"));
+  assert.ok(deliverMessage.html.includes("白银会员") && deliverMessage.html.includes("¥819.00"));
+  assert.ok(deliverMessage.html.includes("本单实付") && deliverMessage.html.includes("累计实付（含本单）"));
+  assert.ok(!deliverMessage.html.includes(address.detail));
+
+  // 前后台预览必须与 lm_email_outbox 中保存的正文完全一致
+  const storedMails = await rows(pool, "SELECT id, email_type AS type, html_body AS html FROM lm_email_outbox WHERE order_id = ? ORDER BY id", [final.id]);
+  assert.equal(storedMails.length, 3);
+  for (const stored of storedMails) {
+    const adminMail = await request(`/admin/emails/${stored.id}`, { cookie: staff.cookie });
+    const customerMail = await request(`${orderPath}/emails/${stored.type}`, { cookie: user.cookie });
+    assert.equal(adminMail.data.html, stored.html, `${stored.type} 后台预览应与落库正文一致`);
+    assert.equal(customerMail.data.html, stored.html, `${stored.type} 顾客预览应与落库正文一致`);
+  }
+
+  // 历史旧邮件保留原文，不被新模板覆盖且仍可在前后台正常读取
+  const legacyHtml = "<main><p>历史旧邮件预览保留原文。</p></main>";
+  const legacyInsert = await write(pool, `INSERT INTO lm_email_outbox
+    (order_id, recipient_email, email_type, subject, html_body, delivery_mode, status)
+    VALUES (?, ?, 'PAYMENT_RECEIPT', '落木订单付款成功', ?, 'MOCK', 'MOCKED')`,
+  [final.id, user.email, legacyHtml]);
+  const legacyAdmin = await request(`/admin/emails/${legacyInsert.insertId}`, { cookie: staff.cookie });
+  assert.equal(legacyAdmin.data.html, legacyHtml);
+  await write(pool, "DELETE FROM lm_email_outbox WHERE id = ?", [legacyInsert.insertId]);
+
   const { data: profile } = await request("/auth/me", { cookie: user.cookie });
   assert.deepEqual([profile.memberTier, profile.totalSpentCents], ["SILVER", 81900]);
 
@@ -1737,4 +1780,73 @@ test("R5-2 同 SKU 同价改规格/标题使旧报价失效，规格键顺序不
   });
   assert.equal(legacy.data.status, "PENDING_PAYMENT");
   assert.equal(await stock(sku), 7);
+});
+
+test("优惠券订单邮件按快照金额与时间生成，改价后不漂移且转义特殊字符", async () => {
+  const email = `mail-snap-${key}@${domain}`;
+  const xssNick = `松间 & <客> "A"`;
+  const userRow = await write(pool, "INSERT INTO lm_users (email, nickname, password_hash, member_tier, total_spent_cents) VALUES (?, ?, ?, 'SILVER', 50000)",
+    [email, xssNick, await bcrypt.hash(password, 10)]);
+  const token = randomBytes(32).toString("hex");
+  await write(pool, "INSERT INTO lm_user_sessions (user_id, token_hash, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 DAY))",
+    [userRow.insertId, createHash("sha256").update(token).digest("hex")]);
+  const buyer = { id: userRow.insertId, cookie: `lm_session=${token}` };
+  const addr = await addAddress(buyer, {
+    recipientName: "收货 & <人>",
+    phone: "13900001111",
+    province: "浙江省",
+    city: "杭州市",
+    district: "西湖区",
+    detail: "文三路 <18> 号",
+  });
+  const prod = await write(pool, `INSERT INTO lm_products (category_id, spu_code, title, brand, description, status)
+    VALUES (?, ?, ?, '落木测试', '邮件快照测试', 'ON_SALE')`,
+  [categoryId, "MAIL-SNAP-" + key, "晨光调光台灯 <样本>"]);
+  extraProducts.push(prod.insertId);
+  const sku = (await write(pool, `INSERT INTO lm_product_skus
+    (product_id, sku_code, spec_json, spec_summary, price_cents, cost_cents, stock)
+    VALUES (?, ?, JSON_OBJECT('颜色', '米白'), '米白 & 暖光', 29400, 10000, 5)`,
+  [prod.insertId, "MAIL-SNAP-S-" + key])).insertId;
+  const code = "MSNAP-" + key;
+  const coupon = await write(pool, `INSERT INTO lm_coupons
+    (code, title, discount_type, discount_value, min_order_cents, total_quota, starts_at, ends_at)
+    VALUES (?, '邮件快照满减券', 'FIXED', 2000, 19900, 5, NOW() - INTERVAL 1 DAY, NOW() + INTERVAL 1 DAY)`, [code]);
+  extraCoupons.push(coupon.insertId);
+
+  const { data: order } = await request("/orders", {
+    method: "POST", cookie: buyer.cookie, expect: 201,
+    body: { addressId: addr.id, skuId: sku, quantity: 1, couponCode: code },
+  });
+  // 下单后把商品现价和标题改掉，确保邮件只读取订单与明细快照。
+  await write(pool, "UPDATE lm_product_skus SET price_cents = 99900 WHERE id = ?", [sku]);
+  await write(pool, "UPDATE lm_products SET title = '已改价商品' WHERE id = ?", [prod.insertId]);
+
+  await request(`/orders/${order.orderNo}/pay`, { method: "POST", cookie: buyer.cookie });
+  await request(`/admin/orders/${order.orderNo}/ship`, {
+    method: "POST", cookie: staff.cookie,
+    body: { carrier: "顺丰 & <测试>", trackingNo: "SF-MAIL-" + key },
+  });
+  await request(`/orders/${order.orderNo}/confirm-delivery`, { method: "POST", cookie: buyer.cookie });
+
+  const { data: payMail } = await request(`/orders/${order.orderNo}/emails/PAYMENT_RECEIPT`, { cookie: buyer.cookie });
+  const { data: shipMail } = await request(`/orders/${order.orderNo}/emails/SHIPMENT_CONFIRM`, { cookie: buyer.cookie });
+  const { data: deliverMail } = await request(`/orders/${order.orderNo}/emails/DELIVERY_CONFIRM`, { cookie: buyer.cookie });
+
+  assert.ok(payMail.html.includes("晨光调光台灯 &lt;样本&gt;"));
+  assert.ok(payMail.html.includes("米白 &amp; 暖光"));
+  assert.ok(payMail.html.includes("松间 &amp; &lt;客&gt; &quot;A&quot;"));
+  assert.ok(!payMail.html.includes("已改价商品"));
+  assert.ok(!payMail.html.includes("¥999.00"));
+  assert.ok(payMail.html.includes("¥294.00"));
+  assert.ok(payMail.html.includes(code));
+  assert.ok(payMail.html.includes("−¥20.00"));
+  assert.ok(payMail.html.includes("−¥5.48"));
+  assert.ok(payMail.html.includes("¥268.52"));
+  assert.ok(shipMail.html.includes("顺丰 &amp; &lt;测试&gt;"));
+  assert.ok(shipMail.html.includes("收货 &amp; &lt;人&gt;"));
+  assert.ok(shipMail.html.includes("文三路 &lt;18&gt; 号"));
+  assert.ok(deliverMail.html.includes("白银会员"));
+  assert.ok(deliverMail.html.includes("¥768.52"));
+  assert.ok(deliverMail.html.includes("（北京时间）"));
+  assert.ok(!payMail.html.includes("10000") && !payMail.html.includes("costCents") && !payMail.html.includes("毛利"));
 });

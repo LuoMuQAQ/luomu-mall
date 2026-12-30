@@ -26,7 +26,7 @@ export const date = (value: string | null | undefined) =>
   value ? shortDate.format(new Date(value)) : "—";
 
 export const productStatuses = { ON_SALE: "已上架", DRAFT: "草稿", OFF_SHELF: "已下架" };
-export const mailStatuses = { SENT: "已送达", MOCKED: "本地预览", FAILED: "投递失败" };
+export const mailStatuses = { SENT: "已送达", MOCKED: "本地模拟", FAILED: "投递失败" };
 export const tiers = {
   BRONZE: `${memberTier.BRONZE}会员`,
   SILVER: `${memberTier.SILVER}会员`,
